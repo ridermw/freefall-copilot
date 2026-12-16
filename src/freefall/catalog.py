@@ -37,6 +37,7 @@ from .config import Config
 CATALOG_VENDORS = ("openrouter", "vercel", "copilot")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
+COPILOT_LIST_TIMEOUT_S = 20.0  # the SDK's RPCs wait forever by default
 USER_AGENT = "freefall-catalog/1"
 TESTED_FILE = Path(__file__).with_name("tested_models.json")
 MAX_BYTES = 16 * 1024 * 1024  # a model list, not a download
@@ -157,7 +158,8 @@ def copilot_models(cfg: Config) -> list[Model]:
     async def run() -> list[Any]:
         try:
             runtime = await rt.acquire(cfg)
-            return list(await runtime.client.list_models())
+            async with asyncio.timeout(COPILOT_LIST_TIMEOUT_S):
+                return list(await runtime.client.list_models())
         finally:
             await rt.close_all()
 
@@ -165,6 +167,8 @@ def copilot_models(cfg: Config) -> list[Model]:
         infos = asyncio.run(run())
     except rt.CopilotError as exc:
         raise CatalogError(str(exc)) from None
+    except TimeoutError:
+        raise CatalogError(f"the Copilot CLI did not list its models in {COPILOT_LIST_TIMEOUT_S:.0f} s") from None
     except Exception as exc:
         raise CatalogError(f"the Copilot CLI did not list its models ({type(exc).__name__})") from None
     return [m for m in (_copilot(i) for i in infos) if m is not None]
