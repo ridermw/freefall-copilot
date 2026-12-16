@@ -486,6 +486,49 @@ def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, ma
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("stall", ["start", "create_session", "self_check"])
+def test_a_cli_that_stalls_during_setup_times_out(tmp_path, made, monkeypatch, stall):
+    monkeypatch.setattr(rt, "START_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(rt, "SESSION_TIMEOUT_S", 0.05)
+
+    async def hang(*a, **k):
+        await asyncio.sleep(3600)
+
+    async def run():
+        factory = made()
+        p = provider(tmp_path, factory)
+        if stall == "start":
+            orig = factory
+
+            def make(path, env, home):
+                c = orig(path, env, home)
+                c.start = hang
+                return c
+
+            p._factory = make
+        else:
+            await p.warm()
+            c = made.clients[0]
+            if stall == "create_session":
+                c.create_session = hang
+            else:
+                real = c.create_session
+
+                async def create(**opts):
+                    s = await real(**opts)
+                    s.rpc.tools.get_current_metadata = hang
+                    return s
+
+                c.create_session = create
+        async with asyncio.timeout(2):
+            with pytest.raises(rt.CopilotError) as e:
+                await collect(p)
+        assert e.value.kind == "transport"
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
 def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
     async def run():
         cfg = Config(data_dir=str(tmp_path / "data"))
