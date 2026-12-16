@@ -125,6 +125,16 @@ def test_authorization_other_schemes_scrub_the_token_not_the_scheme(scheme):
     assert f"{scheme} {MARK}" in out
 
 
+@pytest.mark.parametrize("prefix", ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])
+def test_github_tokens_are_scrubbed(prefix):
+    token = prefix + "A1b2" * 9  # synthetic, built at runtime
+    pat = "github_pat_" + "11ABCDEFG0" + "_x" * 20
+    out = redact(f"copilot: auth failed for {token} (fallback {pat}); see github.com/gh_ok for help")
+    assert token not in out and pat not in out and out.count(MARK) == 2
+    assert "copilot: auth failed for" in out and "github.com/gh_ok" in out  # ordinary text survives
+    assert str(ProviderError(f"denied: {token}")) == f"denied: {MARK}"
+
+
 def test_jwt_is_scrubbed():
     # Synthetic three-segment shape, assembled at runtime (like the keys above)
     # so no literal token-shaped string sits in the source for secret scanners.
