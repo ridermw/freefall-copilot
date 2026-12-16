@@ -292,3 +292,10 @@ bench-report: venv
 .PHONY: fork-identity
 fork-identity:
 	python3 scripts/fork_identity.py
+
+# Fork only: merge upstream Freefall's main into sync/upstream-<date>, re-apply
+# the fork identity and open a PR (scripts/sync_upstream.sh). Merge that PR with
+# a merge commit.
+.PHONY: sync-upstream
+sync-upstream:
+	sh scripts/sync_upstream.sh

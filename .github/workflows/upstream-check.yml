@@ -1,0 +1,42 @@
+# Fork only: once a week, if upstream Freefall's main has commits this fork's
+# main lacks, open (or update) one issue asking for `make sync-upstream`. It
+# only reads the two repositories and writes that issue; the merge itself is
+# done by a maintainer, so CI and review run on the sync PR.
+name: Upstream check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  upstream:
+    name: upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read  # compare this fork with upstream
+      issues: write   # open or update the reminder issue
+    steps:
+      - name: Count upstream commits missing here, and open or update the reminder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          ahead=$(gh api "repos/$REPO/compare/main...walidboulanouar:freefall:main" --jq .ahead_by)
+          echo "upstream commits not in main: $ahead"
+          title="Upstream Freefall has new commits"
+          num=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$ahead" -gt 0 ]; then
+            body="Upstream walidboulanouar/freefall main has $ahead commit(s) that this fork's main does not. Run \`make sync-upstream\` (see CONTRIBUTING.md, \"Fork: syncing upstream\") and merge the PR it opens with a merge commit."
+            if [ -n "$num" ]; then
+              gh issue edit "$num" --repo "$REPO" --body "$body"
+            else
+              gh issue create --repo "$REPO" --title "$title" --body "$body"
+            fi
+          elif [ -n "$num" ]; then
+            gh issue close "$num" --repo "$REPO" --comment "Up to date with upstream main."
+          fi

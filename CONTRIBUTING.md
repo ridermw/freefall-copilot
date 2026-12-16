@@ -88,3 +88,36 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 ## Style
 
 Python 3.11+, type hints, small modules, plain docstrings that say why. Run `make ci` before sending a change.
+
+## Fork: syncing upstream
+
+This fork (ridermw/freefall-copilot) adds GitHub Copilot to upstream Freefall
+and merges upstream's `main` in regularly. Changes stay additive so the
+merges stay small. Public `main` is never rebased or force-pushed.
+
+- A weekly workflow (`.github/workflows/upstream-check.yml`) opens one issue
+  when upstream has commits this fork lacks, and closes it once synced.
+- `make sync-upstream` merges upstream `main` into `sync/upstream-<date>-<sha>`,
+  re-applies the fork identity (`make fork-identity`), checks it, pushes and
+  opens a PR. You push it, so CI and the Copilot review run.
+- Merge sync PRs with a **merge commit**, never squash or rebase.
+
+When the merge stops on a conflict, resolve it on the sync branch, commit,
+run `python3 scripts/fork_identity.py && make ci`, push and open the PR. Where
+the fork touches upstream files:
+
+| Upstream file | Fork change | On conflict |
+|---|---|---|
+| README, docs/, install.sh, update.py, CODEOWNERS, SECURITY.md | links point at the fork (`scripts/fork_identity.py`) | take upstream's text, then run `make fork-identity` |
+| `providers/__init__.py` `VENDORS` | `copilot`, `github-copilot`, `copilot-acp` | keep both sides' entries |
+| `config.py` | `copilot_bin` (untrusted from ./freefall.toml), `copilot_effort`, `copilot_fallback` | keep both sides |
+| `cli.py` `_key_vendor` no-key set | the Copilot vendors | keep both sides |
+| `server/session.py` `WARM_VENDORS` | the Copilot vendors | keep one set with both sides' entries |
+| `providers/acp.py`, `tests/test_acp_provider.py` | upstream PR #841, merged early | take upstream's version if #841 merged upstream |
+| `redact.py` | GitHub token shapes | take upstream's if it added them (#261), keep ours otherwise |
+
+Fork-only files (`providers/copilot*.py`, `tests/test_copilot*.py`,
+`scripts/fork_identity.py`, `scripts/sync_upstream.sh`, `TODOS.md`) never
+conflict. `tests/test_copilot_provider.py` also checks the `chatgpt.py`
+helpers the Copilot runtime reuses; if upstream changed them, adapt
+`copilot_runtime.py` in the sync PR.
