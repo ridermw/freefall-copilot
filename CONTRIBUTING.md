@@ -46,7 +46,9 @@ are closed without running CI.
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
 part, on every pull request (macOS and Linux; Windows runs the same pytest and
-cargo commands). It stops at the first problem:
+cargo commands). On macOS the Python, Rust and Swift parts and the clean
+install share one `macos` job, because GitHub runs at most five macOS jobs at
+once per account. It stops at the first problem:
 
 | Part | Target | What it checks |
 | --- | --- | --- |
