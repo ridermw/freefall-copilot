@@ -324,7 +324,7 @@ VS Code with GitHub Copilot (`.vscode/mcp.json`):
 { "servers": { "freefall": { "type": "stdio", "command": "freefall", "args": ["mcp"] } } }
 ```
 
-A Copilot agent driving Freefall this way is separate from Freefall planning with Copilot (`copilot:`): the agent sends tasks and command lines, and every line still goes through Freefall's safety gate and mode. Drive still needs the app's consent.
+A Copilot agent driving Freefall this way is separate from whichever model Freefall itself plans with: the agent sends tasks and command lines, and every line still goes through Freefall's safety gate and mode. Drive still needs the app's consent.
 
 Tools:
 
