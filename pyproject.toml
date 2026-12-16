@@ -69,6 +69,14 @@ dependencies = [
   "pyobjc-framework-CoreMedia==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-CoreAudio==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-CoreText==13.1; sys_platform == 'darwin'",
+  # Fork: GitHub Copilot SDK for the copilot: planner, decider and Live backend.
+  # Pure-Python wheel, imported lazily so a broken SDK cannot break other
+  # providers. Runs the user's own trusted `copilot` CLI over stdio (no runtime
+  # download). 2.0.14 targets Copilot CLI 1.0.127+, protocol 4. Its other
+  # requirements (pydantic>=2.11, httpx>=0.24) are already pinned above.
+  "microsoft-copilot-sdk==2.0.14",
+  "python-dateutil==2.9.0.post0",
+  "six==1.17.0",
 ]
 
 [project.optional-dependencies]
