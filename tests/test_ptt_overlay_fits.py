@@ -26,7 +26,8 @@ LIMIT = 40  # app/Sources/FreefallCore/CompanionNotice.swift: limit
 
 
 def test_overlay_limit_matches_the_app():
-    swift = open("app/Sources/FreefallCore/CompanionNotice.swift").read()
+    with open("app/Sources/FreefallCore/CompanionNotice.swift") as f:
+        swift = f.read()
     assert f"public static let limit = {LIMIT}" in swift
     assert OVERLAY_CHARS == LIMIT
 
