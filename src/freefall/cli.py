@@ -75,6 +75,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "copilot",
+        "github-copilot",
         "parakeet",
         "canary",
         "whisper",
@@ -727,6 +729,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .decide import get_decider
     from .providers import get_provider
     from .providers._http import aclose_all
+    from .providers.copilot_runtime import close_all as copilot_close_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
     from .telemetry import Telemetry
@@ -854,6 +857,7 @@ async def _run_async(args, cfg: Config) -> int:
                 tasks.close()
                 tele.close()
                 await aclose_all()
+                await copilot_close_all()
                 capturer.stop()
                 return 2
         else:
@@ -912,6 +916,7 @@ async def _run_async(args, cfg: Config) -> int:
         if voice_task:
             voice_task.cancel()
         await aclose_all()
+        await copilot_close_all()
 
     if result.status == "unverified":
         out(
