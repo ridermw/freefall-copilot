@@ -411,7 +411,15 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        # A typo must not read as False: that would turn dry_run or
+        # confirmations off. Blank stays False, as before.
+        value = raw.strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"", "0", "false", "no", "off"}:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be one of 1/0, true/false, yes/no, on/off, got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)
