@@ -82,6 +82,8 @@ class FakeSession:
         self.sent.append((text, attachments))
         if self.client.send_error:
             raise self.client.send_error
+        if self.client.send_hangs:
+            await asyncio.sleep(3600)
 
         async def play():
             for e in self.client.script:
@@ -113,6 +115,7 @@ class FakeClient:
         self.script = list(REPLY)
         self.send_error = None
         self.premium = 1.0
+        self.send_hangs = False
         self.reported_tools = None
         self.reported_skills: list = []
         self.reported_servers: list = []
@@ -398,6 +401,95 @@ def test_the_real_client_keeps_the_keychain_for_copilot_login(tmp_path):
     pytest.importorskip("copilot")
     client = rt._default_client_factory("/opt/copilot", {"PATH": "/usr/bin"}, str(tmp_path))
     assert client._options.mode == "coding-agent"
+
+
+def test_a_send_that_is_never_acknowledged_times_out(tmp_path, made):
+    async def run():
+        p = provider(tmp_path, made(send_hangs=True))
+        p.turn_timeout_s = 0.05
+        async with asyncio.timeout(2):
+            with pytest.raises(rt.CopilotError, match="longer than"):
+                await collect(p)
+        assert made.clients[0].stopped  # restarted on the next request
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_a_cancel_during_cleanup_still_deletes_the_record(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+        session = await runtime.new_session("auto", "SYSTEM")
+
+        async def slow_delete(sid):
+            await asyncio.sleep(0.05)
+            c.deleted.append(sid)
+
+        c.delete_session = slow_delete
+        task = asyncio.ensure_future(runtime.end_session(session))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert c.deleted == [session.session_id]  # deleted before the cancel went on
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+@posix_only
+def test_creating_a_home_waits_for_another_brains_sweep(tmp_path):
+    import fcntl
+    import threading
+
+    root = tmp_path / "copilot-home"
+    root.mkdir()
+    fd = os.open(root / ".sweep.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # another brain is sweeping
+    made_homes: list = []
+    t = threading.Thread(target=lambda: made_homes.append(rt.PrivateHome.create(root, user_home=tmp_path / "x")))
+    t.start()
+    t.join(0.2)
+    assert t.is_alive() and not [p for p in root.iterdir() if p.is_dir()]
+    os.close(fd)
+    t.join(5)
+    assert made_homes and made_homes[0].path.exists()
+    made_homes[0].remove()
+
+
+def test_a_relative_data_dir_still_gives_an_absolute_home(tmp_path, made, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    async def run():
+        await rt.acquire(Config(data_dir="saved"), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+        assert Path(c.home).is_absolute() and c.env["COPILOT_HOME"] == c.home
+        assert Path(c.home).parent == tmp_path / "saved" / "copilot-home"
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+
+        async def slow_stop():
+            await asyncio.sleep(0.05)
+            c.stopped = True
+
+        c.stop = slow_stop
+        task = asyncio.ensure_future(runtime.close())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert c.stopped and not runtime.home.path.exists()
+        await rt.close_all()
+
+    asyncio.run(run())
 
 
 def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
