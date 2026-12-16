@@ -1,0 +1,501 @@
+"""One locked-down GitHub Copilot runtime per event loop, shared by every
+Copilot consumer (planner, decider, grounder, Live).
+
+    copilot:  copilot decider  grounder  copilot-live:
+          \\        |             |        /
+           CopilotRuntime.acquire()  (refcount, one per loop)
+                 |
+                 | start: find_copilot() -> trusted path, trimmed env,
+                 |        private home data_dir/copilot-home/<pid> (locked)
+                 |        -> version range (2A) -> stored sign-in only (3A)
+                 v
+           new_session(): mode=empty, system_message=replace, only the
+                 Freefall tools (skip_permission), every other permission
+                 denied, no repo/host hooks, no memory, no infinite
+                 sessions -> self-check (17A): exactly those tools, no
+                 skills, no MCP servers, or the session is refused
+                 |
+           release() -> last one stops the CLI and removes the home
+
+Homes left by a brain that crashed are removed at the next start: every home
+holds a lock file locked for the life of its brain, and the sweep removes any
+home whose lock nobody holds (a reused PID cannot keep a stale home alive).
+
+Every SDK failure becomes a `CopilotError` with a `kind` and a hint (8A).
+The SDK is imported lazily, so a missing or broken SDK only breaks Copilot.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import json
+import os
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Sequence
+
+from ..types import ToolSpec
+from .base import ProviderError
+from .chatgpt import _candidate_dirs, _path_dirs, _safe_owner, child_env, ownership_issue, trusted_executable
+
+# SDK 2.0.14 is built against Copilot CLI 1.0.127 and speaks protocol 4.
+MIN_CLI = (1, 0, 127)
+MIN_PROTOCOL = 4
+# The only sign-in Freefall accepts: the user's own `copilot login`. Not the
+# GitHub CLI, not tokens from the environment (3A).
+ALLOWED_AUTH = {"user"}
+
+SIGN_IN_HINT = "Run `copilot login` in Terminal to sign in to GitHub Copilot, then try again."
+INSTALL_HINT = (
+    "Freefall could not find a trusted GitHub Copilot CLI. Install it yourself (see docs.github.com/copilot), "
+    "run `copilot login`, or set copilot_bin / FREEFALL_COPILOT_BIN to its absolute path."
+)
+UPDATE_HINT = "Update GitHub Copilot CLI to {need} or later (`copilot update`), then try again."
+
+# Copilot-owned telemetry off for the child process; never set by the user's env.
+_CHILD_ENV = {
+    "COPILOT_SKIP_CLI_DOWNLOAD": "1",
+    "COPILOT_AUTO_UPDATE": "false",
+    "COPILOT_TELEMETRY_DISABLED": "true",
+}
+# Saved account list (host, kind, login) copied into the private home so the
+# CLI can find the user's sign-in. Credentials stay in the system keychain.
+_SEED_KEYS = ("loggedInUsers", "lastLoggedInUser")
+
+
+class CopilotError(ProviderError):
+    """A Copilot failure with a kind: auth | quota | policy | version | transport | rate | install | lockdown."""
+
+    def __init__(self, kind: str, message: str, hint: str = ""):
+        super().__init__(f"{message} {hint}".strip())
+        self.kind = kind
+        self.hint = hint
+
+
+# (kind, pattern) checked in order against the SDK's error text and code.
+_KINDS: list[tuple[str, re.Pattern[str]]] = [
+    ("auth", re.compile(r"not authenticated|authenticate first|unauthori[sz]ed|\b401\b|sign.?in|logged out", re.I)),
+    ("quota", re.compile(r"quota|premium request|\b402\b|out of (?:credits|requests)|usage limit", re.I)),
+    ("rate", re.compile(r"rate.?limit|too many requests|\b429\b", re.I)),
+    ("policy", re.compile(r"policy|not enabled|disabled by|not available for your|forbidden|\b403\b", re.I)),
+    ("version", re.compile(r"protocol version|unsupported (?:runtime|version)|upgrade|incompatible", re.I)),
+    (
+        "transport",
+        re.compile(r"connection|closed|broken pipe|eof|process exited|not running|timed? ?out|reset", re.I),
+    ),
+]
+_HINTS = {
+    "auth": SIGN_IN_HINT,
+    "quota": "Your Copilot plan has no premium requests left for this model; pick another model or wait.",
+    "rate": "GitHub Copilot is rate limiting requests; wait a moment and try again.",
+    "policy": "This model or feature is turned off for your Copilot plan or organization; pick another model.",
+    "version": UPDATE_HINT.format(need=".".join(map(str, MIN_CLI))),
+    "transport": "The GitHub Copilot CLI stopped responding; Freefall will start it again on the next request.",
+}
+
+
+def classify(exc: BaseException | str) -> CopilotError:
+    """Map any SDK failure to a CopilotError (redacted by ProviderError)."""
+    if isinstance(exc, CopilotError):
+        return exc
+    code = str(getattr(exc, "error_code", "") or getattr(exc, "code", "") or "")
+    text = f"{code} {exc}" if code else str(exc)
+    for kind, pattern in _KINDS:
+        if pattern.search(text):
+            return CopilotError(kind, f"GitHub Copilot: {str(exc)[:200]}", _HINTS[kind])
+    return CopilotError("transport", f"GitHub Copilot: {str(exc)[:200] or type(exc).__name__}", "")
+
+
+# ------------------------------------------------------------------ finding the CLI
+def find_copilot(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+    """Absolute path to the user's Copilot CLI, or None. Looks only; never
+    installs. Same rules as `chatgpt.find_codex`: an explicit `copilot_bin` /
+    FREEFALL_COPILOT_BIN must be an absolute trusted path and nothing else is
+    tried; otherwise the usual install folders, then absolute PATH folders."""
+    if ownership_issue():
+        return None
+    env = os.environ if env is None else env
+    explicit = (getattr(config, "copilot_bin", "") or env.get("FREEFALL_COPILOT_BIN") or "").strip()
+    if explicit:
+        p = os.path.expanduser(explicit)
+        return trusted_executable(p) if os.path.isabs(p) else None
+    seen: set[str] = set()
+    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+        if folder in seen or not _safe_owner(Path(folder)):
+            continue
+        seen.add(folder)
+        found = trusted_executable(os.path.join(folder, "copilot"))
+        if found:
+            return found
+    return None
+
+
+def runtime_env(copilot: str, home_dir: str, env: dict[str, str] | None = None) -> dict[str, str]:
+    """The trimmed Codex environment (no keys, trusted PATH), plus the
+    Copilot switches: no runtime download, no auto-update, no telemetry,
+    and COPILOT_HOME set to the private home. Token variables never pass."""
+    out = child_env(copilot, env)
+    out.pop("CODEX_HOME", None)
+    out.update(_CHILD_ENV)
+    out["COPILOT_HOME"] = home_dir
+    return out
+
+
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def version_tuple(text: str | None) -> tuple[int, int, int] | None:
+    m = _VERSION.search(text or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def check_version(cli_version: str | None, protocol: int | None) -> None:
+    """2A: the CLI must be at least MIN_CLI and speak protocol MIN_PROTOCOL+."""
+    need = ".".join(map(str, MIN_CLI))
+    v = version_tuple(cli_version)
+    if v is None or v < MIN_CLI or protocol is None or int(protocol) < MIN_PROTOCOL:
+        found = cli_version or "an unknown version"
+        raise CopilotError(
+            "version", f"GitHub Copilot CLI {found} is too old for Freefall.", UPDATE_HINT.format(need=need)
+        )
+
+
+def check_auth(status: Any) -> str:
+    """3A: signed in with the user's own `copilot login`, nothing else.
+    Returns the login (shown in doctor and Settings, never logged)."""
+    if not getattr(status, "is_authenticated", False):
+        raise CopilotError("auth", "GitHub Copilot is not signed in.", SIGN_IN_HINT)
+    kind = str(getattr(status, "auth_type", "") or "")
+    if kind not in ALLOWED_AUTH:
+        raise CopilotError(
+            "auth",
+            f"GitHub Copilot is signed in through {kind or 'an unknown method'}, which Freefall does not use.",
+            SIGN_IN_HINT,
+        )
+    return str(getattr(status, "login", "") or "")
+
+
+# ------------------------------------------------------------------ private homes
+def _strip_comments(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("//"))
+
+
+def seed_home(home: Path, user_home: Path | None = None) -> bool:
+    """Copy only the saved account list from ~/.copilot/config.json. No tokens
+    live there; a value shaped like one is never copied."""
+    src = (user_home or Path.home()) / ".copilot" / "config.json"
+    try:
+        cfg = json.loads(_strip_comments(src.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return False
+    seed = {k: cfg[k] for k in _SEED_KEYS if k in cfg}
+    if not seed or re.search(r"gh[opsu]_|github_pat_", json.dumps(seed)):
+        return False
+    (home / "config.json").write_text(json.dumps(seed), encoding="utf-8")
+    return True
+
+
+def _try_lock(path: Path) -> int | None:
+    """An exclusive lock on `path`, or None if another process holds it."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def sweep_homes(root: Path) -> int:
+    """Remove homes whose lock nobody holds (their brain is gone). Returns how many."""
+    removed = 0
+    if not root.is_dir():
+        return 0
+    for home in root.iterdir():
+        if not home.is_dir() or home.is_symlink():
+            continue
+        fd = _try_lock(home / ".lock")
+        if fd is None:
+            continue  # a running brain owns it
+        try:
+            shutil.rmtree(home, ignore_errors=True)
+            removed += 1
+        finally:
+            os.close(fd)
+    return removed
+
+
+@dataclass
+class PrivateHome:
+    """data_dir/copilot-home/<pid>: 0700, locked while this brain runs."""
+
+    path: Path
+    fd: int | None = None
+
+    @classmethod
+    def create(cls, root: Path, user_home: Path | None = None) -> PrivateHome:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        sweep_homes(root)
+        path = root / str(os.getpid())
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+        path.mkdir(mode=0o700)
+        fd = _try_lock(path / ".lock")
+        home = cls(path, fd)
+        seed_home(path, user_home)
+        _HOMES.add(home)
+        return home
+
+    def remove(self) -> None:
+        _HOMES.discard(self)
+        shutil.rmtree(self.path, ignore_errors=True)
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+    def __hash__(self) -> int:
+        return hash(self.path)
+
+
+_HOMES: set[PrivateHome] = set()
+
+
+@atexit.register
+def _remove_homes() -> None:
+    for home in list(_HOMES):
+        home.remove()
+
+
+# ------------------------------------------------------------------ tools
+ToolHandler = Callable[[str, dict], Awaitable[str]]
+
+
+def register_tools(specs: Sequence[ToolSpec], handler: ToolHandler) -> list[Any]:
+    """6A: Freefall ToolSpecs as SDK tools. `handler(name, args)` returns the
+    text the model sees; it must run Freefall's own gate. Bad arguments and
+    handler errors go back to the model as a failed tool result, never raise."""
+    from copilot.tools import Tool, ToolResult
+
+    def make(spec: ToolSpec) -> Any:
+        async def run(invocation: Any) -> Any:
+            args = invocation.arguments if isinstance(invocation.arguments, dict) else None
+            if args is None:
+                return ToolResult(text_result_for_llm="arguments must be a JSON object", result_type="failure")
+            try:
+                text = await handler(spec.name, args)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # the model reads the error and can retry
+                return ToolResult(text_result_for_llm=f"error: {str(exc)[:300]}", result_type="failure")
+            return ToolResult(text_result_for_llm=str(text), result_type="success")
+
+        return Tool(
+            name=spec.name,
+            description=spec.description,
+            parameters=spec.parameters or {"type": "object", "properties": {}},
+            handler=run,
+            skip_permission=True,  # Freefall's own gate decides, inside the handler
+        )
+
+    return [make(s) for s in specs]
+
+
+def _deny_all(request: Any, invocation: Any) -> Any:
+    from copilot.rpc import PermissionDecisionReject
+
+    return PermissionDecisionReject(feedback="Freefall does not allow this.")
+
+
+def _names(result: Any, attr: str) -> list[str]:
+    items = getattr(result, attr, None)
+    if items is None and isinstance(result, dict):
+        items = result.get(attr)
+    out = []
+    for x in items or []:
+        name = getattr(x, "name", None) or (x.get("name") if isinstance(x, dict) else None)
+        out.append(str(name or x))
+    return out
+
+
+async def self_check(session: Any, allowed: Sequence[str]) -> None:
+    """17A: the session must expose exactly Freefall's tools, no skills and
+    no MCP servers. A renamed SDK option must never silently re-enable them."""
+    try:
+        tools = sorted(_names(await session.rpc.tools.get_current_metadata(), "tools"))
+        skills = _names(await session.rpc.skills.list(), "skills")
+        servers = _names(await session.rpc.mcp.list(), "servers")
+    except Exception as exc:
+        raise CopilotError(
+            "lockdown", f"could not confirm the Copilot session is locked down ({classify(exc)})"
+        ) from exc
+    if tools != sorted(allowed) or skills or servers:
+        raise CopilotError(
+            "lockdown",
+            f"the Copilot session is not locked down (tools {tools}, skills {skills}, MCP {servers}); stopped.",
+            UPDATE_HINT.format(need=".".join(map(str, MIN_CLI))) + " Report this if it persists.",
+        )
+
+
+# ------------------------------------------------------------------ runtime
+def _default_client_factory(path: str, env: dict[str, str], home: str) -> Any:
+    from copilot import CopilotClient, RuntimeConnection
+
+    conn = RuntimeConnection.for_spawned_stdio(path=path, env=env, working_directory=home, base_directory=home)
+    return CopilotClient(mode="empty", runtime=conn, github={"use_logged_in_user": True})
+
+
+@dataclass
+class CopilotRuntime:
+    """The shared client for one event loop and CLI path."""
+
+    path: str
+    home: PrivateHome
+    client: Any
+    loop: asyncio.AbstractEventLoop
+    login: str = ""
+    cli_version: str = ""
+    refs: int = 0
+    closed: bool = False
+    sessions: set[str] = field(default_factory=set)
+
+    async def new_session(
+        self,
+        model: str,
+        system: str,
+        *,
+        tools: Sequence[Any] = (),
+        streaming: bool = True,
+        effort: str = "",
+        on_pre_tool_use: Callable[..., Any] | None = None,
+    ) -> Any:
+        names = [t.name for t in tools]
+
+        async def pre_tool_use(inp: Any, inv: Any) -> dict:
+            name = inp.get("toolName") if isinstance(inp, dict) else getattr(inp, "tool_name", "")
+            if name not in names:
+                return {"permissionDecision": "deny", "permissionDecisionReason": "not a Freefall tool"}
+            if on_pre_tool_use is not None:
+                return await on_pre_tool_use(inp, inv)
+            return {"permissionDecision": "allow"}
+
+        opts: dict[str, Any] = {
+            "system_message": {"mode": "replace", "content": system},  # 11A: never Copilot's own agent prompt
+            "tools": {"definitions": list(tools), "available_tools": names},
+            "permissions": {"on_request": _deny_all},
+            "hooks": {
+                "handlers": {"on_pre_tool_use": pre_tool_use},
+                "enable_repository_hooks": False,
+                "enable_host_hooks": False,
+            },
+            "state": {"infinite_sessions": {"enabled": False}, "memory": {"enabled": False}},
+            "events": {"streaming": streaming},
+        }
+        if model and model != "auto":
+            opts["model"] = model
+        if effort:
+            opts["inference"] = {"reasoning_effort": effort}
+        try:
+            session = await self.client.create_session(**opts)
+        except Exception as exc:
+            raise classify(exc) from exc
+        self.sessions.add(session.session_id)
+        try:
+            await self_check(session, names)
+        except BaseException:
+            await self.end_session(session)
+            raise
+        return session
+
+    async def end_session(self, session: Any) -> None:
+        """Disconnect and delete the session record (it holds screenshots)."""
+        sid = getattr(session, "session_id", "")
+        try:
+            await session.disconnect()
+        except Exception:
+            pass
+        try:
+            await self.client.delete_session(sid)
+        except Exception:
+            pass
+        self.sessions.discard(sid)
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            await self.client.stop()
+        except Exception:
+            try:
+                await self.client.force_stop()
+            except Exception:
+                pass
+        self.home.remove()
+
+
+_RUNTIMES: dict[tuple[int, str], CopilotRuntime] = {}
+_LOCKS: dict[tuple[int, str], tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+
+
+async def acquire(
+    config: Any = None,
+    *,
+    client_factory: Callable[[str, dict[str, str], str], Any] | None = None,
+    path: str | None = None,
+) -> CopilotRuntime:
+    """The running runtime for this event loop (refcount + 1), started if needed."""
+    loop = asyncio.get_running_loop()
+    path = path or await asyncio.to_thread(find_copilot, config)
+    if not path:
+        raise CopilotError("install", ownership_issue() or INSTALL_HINT)
+    key = (id(loop), path)
+    if key not in _LOCKS or _LOCKS[key][0] is not loop:
+        _LOCKS[key] = (loop, asyncio.Lock())
+    async with _LOCKS[key][1]:
+        rt = _RUNTIMES.get(key)
+        if rt is None or rt.closed or rt.loop is not loop:
+            rt = await _start(config, path, loop, client_factory or _default_client_factory)
+            _RUNTIMES[key] = rt
+        rt.refs += 1
+        return rt
+
+
+async def release(rt: CopilotRuntime) -> None:
+    """Refcount - 1; the last release stops the CLI and removes the home."""
+    rt.refs = max(0, rt.refs - 1)
+    if rt.refs == 0:
+        for key, value in list(_RUNTIMES.items()):
+            if value is rt:
+                del _RUNTIMES[key]
+        await rt.close()
+
+
+async def _start(
+    config: Any, path: str, loop: asyncio.AbstractEventLoop, factory: Callable[..., Any]
+) -> CopilotRuntime:
+    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
+    client = factory(path, runtime_env(path, str(home.path)), str(home.path))
+    rt = CopilotRuntime(path=path, home=home, client=client, loop=loop)
+    try:
+        try:
+            await client.start()
+            status = await client.get_status()
+            auth = await client.get_auth_status()
+        except Exception as exc:
+            raise classify(exc) from exc
+        rt.cli_version = str(getattr(status, "version", "") or "")
+        check_version(rt.cli_version, getattr(status, "protocol_version", None))
+        rt.login = check_auth(auth)
+    except BaseException:
+        await rt.close()
+        raise
+    return rt

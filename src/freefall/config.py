@@ -87,6 +87,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "copilot_bin",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -249,6 +250,13 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # GitHub Copilot plan (provider "copilot:"): runs the user's own Copilot
+    # CLI through the Copilot SDK. Same rules as codex_bin: "" = find a trusted
+    # `copilot` in the usual install folders, then absolute PATH folders; never
+    # installed or downloaded by Freefall, and never set by ./freefall.toml.
+    copilot_bin: str = ""
+    copilot_effort: str = ""  # reasoning effort per planner turn; "" = the model's default
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for
