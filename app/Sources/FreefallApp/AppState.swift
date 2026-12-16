@@ -394,6 +394,7 @@ final class AppState: ObservableObject {
         // later model edit stays with it. An install from before with a saved model but no saved
         // provider was on OpenAI (the old default): keep that pair.
         let storedModel = d.string(forKey: "model")
+        let copilotByDefault = d.string(forKey: "provider") == nil && storedModel == nil
         let storedProvider = d.string(forKey: "provider") ?? (storedModel != nil ? "OpenAI" : CopilotPlan.providerName)
         if d.string(forKey: "provider") == nil { d.set(storedProvider, forKey: "provider") }
         provider = storedProvider
@@ -434,9 +435,10 @@ final class AppState: ObservableObject {
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
-        // Live on, or a new company, asks again.
+        // Live on, or a new company, asks again. freefall-copilot: an old `true` never covers
+        // GitHub when the Copilot default was just applied (it was accepted for OpenAI).
         consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
-                                          legacyAccepted: d.bool(forKey: "disclosureAccepted"),
+                                          legacyAccepted: d.bool(forKey: "disclosureAccepted") && !copilotByDefault,
                                           legacyRecipients: { self.recipients(includeLive: false) })
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")

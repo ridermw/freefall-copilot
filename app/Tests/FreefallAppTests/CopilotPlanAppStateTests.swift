@@ -27,6 +27,20 @@ import Testing
         #expect(old.provider == "OpenAI" && old.model == "ft:gpt-6-luna:acme")
     }
 
+    @Test func anOldAcceptedDisclosureDoesNotCoverGitHubWhenCopilotBecomesTheDefault() {
+        let store = freshStore()
+        defer { store.removePersistentDomain(forName: Self.suite) }
+        store.set(true, forKey: "disclosureAccepted")  // the plain flag from before the recipient set
+        let state = AppState(store: store)
+        #expect(state.useCopilotPlan)
+        #expect(!state.consent.covers(state.recipients(includeLive: false)))  // GitHub is asked for first
+        store.removePersistentDomain(forName: Self.suite)
+        store.set(true, forKey: "disclosureAccepted")
+        store.set("gpt-6-luna", forKey: "model")  // stays on OpenAI: the old acceptance still counts
+        let old = AppState(store: store)
+        #expect(old.provider == "OpenAI" && old.consent.covers(old.recipients(includeLive: false)))
+    }
+
     @Test func aFirstRunKeepsTheVoiceOnThisMacAndSavesThatChoice() {
         let store = freshStore()
         defer { store.removePersistentDomain(forName: Self.suite) }
