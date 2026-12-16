@@ -1,7 +1,9 @@
 """Safety gate: allow / confirm / deny every command before it runs.
 
 Order of checks:
-1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
+1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`,
+   a typed Freefall agent with its checks off). Typing a Freefall command
+   that starts an agent asks.
 2. Always-confirm rules (key combos that delete files, quit an app or close
    a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
    a message).
@@ -74,6 +76,7 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
@@ -100,22 +103,75 @@ from ..types import Frame
 # 2,000-character `type` cap (Apple M-series, Python 3.11 and 3.13).
 _SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
 _FETCH = r"\b(?:curl|wget)\b"
-# Programs that run the command after them: `| env -i sh`, `| xargs -0 sh -c`.
+# Script interpreters. After a pipe they run the fetched text when they read
+# their program from stdin: no argument at all (`curl x | python3`, `|
+# perl`, `| osascript`), or a stdin marker after the options (`-`,
+# `/dev/stdin`, `/dev/fd/0`, also after `--`), whatever follows it: the
+# installers' `curl -sSL x | python3 - --version 1.8.0`, `| perl -
+# App::cpanminus`, `| pwsh -NoProfile -`. An inline program (-c, -e, -m,
+# -r, -Command, -File) or a script file makes the fetched text data
+# (`curl x | python3 -m json.tool`, `curl x | python3 parse.py`, `curl x |
+# perl -pe 's/a/b/'`). A bare interpreter counts only at the end of the
+# command (end of line, `;`, `&`, `&&`, `)`), never before `|` or `>`, so a
+# Markdown table (`| curl | python |`) or prose (`curl | python3 >= 3.11`)
+# is not a pipe into Python.
+_INTERP = r"(?:python[0-9.]*|perl[0-9.]*|ruby|node(?:js)?|php[0-9.]*|osascript)\b"
+_PS = r"(?:pwsh|powershell)(?:\.exe)?\b"
+_STDIN = r"(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?=\s|$|[;&|)])"
+_END = r"(?=\s*+(?:[;&|)#\r\n]|[0-9]*+>(?!=)|$))"
+_STDIN_INTERP = (
+    rf"{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++))*+"
+    rf"(?:(?:\s++--)?\s++{_STDIN}|{_END})"
+    rf"|{_PS}(?:\s++-(?!(?:c|command|commandwithargs|cwa|e|ec|encodedcommand|f|file)\b)\w++"
+    r"(?:\s++(?!-)[^\s;&|()<>]++)?)*+"
+    rf"(?:\s++(?:-(?:c|command|f|file)\s++)?{_STDIN}|{_END})"
+)
+# Programs that run the command after them: `| env -i sh`, `| xargs -0 sh -c`,
+# `| arch -arm64 sh`, `| flock /tmp/l sh`.
 _WRAP = (
     r"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time|stdbuf|timeout|sudo|doas|"
-    r"caffeinate|unbuffer)"
+    r"caffeinate|unbuffer|arch|ionice|chrt|flock)"
 )
 _PIPE = r"(?<!\|)(?<!\|\s)\|(?!\|)&?"
 # The path before a wrapper or shell: anything up to its last /, except
 # whitespace and shell operators (`~/sh`, `a@b/sh`, `$HOME/bin/bash`, a soft
 # hyphen inside a directory name).
 _PATH = r"[^\s|;&()<>`]*/"
+# What runs the fetched text, after any number of opening brackets (`|
+# ((sh))`): a shell, "$SHELL", an interpreter reading stdin, `source
+# /dev/stdin`, a quoted path with spaces ("/my dir/sh"), or a substitution
+# that names a shell (`` `which sh` ``, `$(command -v bash)`); and a
+# command name that is a glob (`/bin/s?`, `/bin/[b]ash`), right after the
+# pipe or after a wrapper and its options, numbers and paths (`| nohup
+# /bin/s?`, `| flock /l /bin/s?`), not after another word (`| xargs ls
+# *.txt`).
 _TARGET = (
-    rf"[({{]?\s*(?:(?:{_PATH})?{_WRAP}\b[^|;&()\r\n]*?\s)?"
-    rf"(?:(?:{_PATH})?{_SHELL}|\$\{{?SHELL\b)"
+    r"(?:[({]\s*+)*+"
+    rf"(?:(?:(?:{_PATH})?{_WRAP}\b[^|;&()\r\n]*?\s)?"
+    rf"(?:(?:{_PATH})?{_SHELL}|[\"']?\$\{{?SHELL\b"
+    r"|(?:source|\.)\s++(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0|-)(?=\s|$|[;&|)])"
+    rf"|\"[^\"\r\n]*/{_SHELL}\"|'[^'\r\n]*/{_SHELL}'"
+    rf"|(?:`|\$\()[^`)|;&\r\n]*?\b{_SHELL})"
+    rf"|(?:(?:{_PATH})?{_WRAP}\b(?:\s++(?:-[^\s]++|[0-9.]++|(?!-)[^\s/|;&()]*+/[^\s]*+))*\s++)?"
+    rf"(?:{_PATH})?[\w.-]*+(?:[?*]|\[[^\]\s/]++\])[\w.?*\[\]-]*+(?=\s|$|[;&|)]))"
+)
+# An interpreter reading stdin after a pipe from a fetch that has an
+# argument of its own (`curl x | ruby`, not the prose `curl or wget | ruby`).
+_INTERP_TARGET = (
+    r"(?:[({]\s*+)*+"
+    rf"(?:(?:{_PATH})?{_WRAP}\b[^|;&()\r\n]*?\s)?(?:{_PATH})?(?:{_STDIN_INTERP})"
 )
 _OPEN = r"(?:\$\(|<\(|(?<![\w\]])=\(|`)"
 _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
+# An interpreter whose program is the fetch: a substitution as its first
+# argument after options, or as the program of -c, -e, -r, -Command
+# (`python3 <(curl x)`, `python3 -c "$(curl x)"`, `node -e "$(curl x)"`).
+# `python3 -m json.tool <(curl x)` and `python3 parse.py <(curl x)` read the
+# fetch as data.
+# Not right after "-": an option token (`-python3`) is never a start, so
+# one start's options never run over the next (`python3 -` repeated grew
+# with the square of the length).
+_INTERP_RUNS = rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+\s++[\"']?{_OPEN}[^)`]*?{_FETCH}"
 # Between the shell word and the substitution: no ; & | or line break outside
 # a $(...) group, and no second shell word (its own match starts there).
 _BETWEEN = (
@@ -125,6 +181,8 @@ _BETWEEN = (
 _REMOTE_SCRIPT = (
     rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
     rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
+    rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
+    rf"|{_INTERP_RUNS}"
 )
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
@@ -135,29 +193,153 @@ DENY_TEXT = re.compile(
 # of blocking ordinary prose such as "please format the report". The path
 # before the command is anything up to its last \ or /, except whitespace,
 # shell operators, quotes and a colon after the drive (`%windir%\x\del`, a
-# soft hyphen in a folder name; a URL such as https://e.x/del is not a path).
-# The whitespace after a shell name or option is possessive: what follows it
-# never starts with whitespace, and without it `cmd` plus 1,996 spaces took
-# about 0.5 s trying every split between the three runs.
+# soft hyphen in a folder name; a URL such as https://e.x/del is not a path),
+# and may start at a PowerShell environment variable (`$env:windir\system32\del`,
+# `${env:windir}\del`).
+# A shell is cmd, powershell or pwsh (also quoted or at a quoted path:
+# `"C:\Windows\System32\cmd.exe" /c del`), %COMSPEC% or $env:ComSpec, with
+# switches attached or apart (`cmd/c del`, `cmd /s/c del`, `cmd /v:on /c
+# del`). A switch is never one of the command words, so `cmd /c /del x`
+# reads /del as a path to del. The switches and the whitespace after them
+# are possessive: what follows never starts with whitespace, so `cmd` plus
+# 1,996 spaces, or `cmd/c` repeated, cannot try every split (they once took
+# about 0.5 s).
+# Invoke-Expression may take its argument in parentheses (`iex(iwr x)`,
+# `IEX(New-Object Net.WebClient).DownloadString(x)`) or follow an assignment
+# (`$x = iex (irm x)`), and a script block made from text runs it
+# (`& ([scriptblock]::Create((irm x)))`).
+_WIN_COMMANDS = (
+    r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|ri|rm|clear-disk|"
+    r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|"
+    r"invoke-expression|iex|format|sc|reg|vssadmin|wmic)(?:\.exe|\.com)?\b"
+)
+_WIN_SHELL = (
+    r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
+    rf"(?:(?:\s*+[/-](?!{_WIN_COMMANDS})[\w:]++)++\s*+|(?:\s*+[/-][\w:]++)++\s++|\s++))"
+)
 WINDOWS_DENY_TEXT = re.compile(
-    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s++(?:[/-]\w+\s++)*)\s*+
-        @?(?:(?:[a-z]:)?[^\s;&|(){}<>'":]*[\\/])?
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})\s*+"""
+    r"""
+        @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;"']|$)
+          | (?:invoke-expression|iex)\s*+\(
+          | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
+          | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        )""",
+        )
+      | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
 )
-# Windows: Shift+Delete deletes files without the Recycle Bin. Locking and
-# Run do not ask; closing does (CLOSE_COMBOS below).
+# cmd.exe drops a ^ before a character: `cmd /c ^del`, `d^el` run del. A ^
+# right after a quote or a slash is a regular expression's start anchor
+# (grep "^del", findstr "^rm ", Select-String '^rd ', s/^del //), not an
+# escape, and stays. After a bracket it is cmd's (`(^del x)` runs del).
+_CARET = re.compile(r"(?<![\"'/])\^")
+# cmd /c "^del x": cmd strips the quotes around the /c or /k command, then
+# reads the ^ as an escape.
+_CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
+
+
+def windows_deny(text: str) -> bool:
+    """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
+    escapes, as the Unix check drops a backslash before a letter."""
+    if WINDOWS_DENY_TEXT.search(text):
+        return True
+    return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+
+
+# Characters that type as Return: line feed and carriage return, Enter
+# (U+0003), the other line breaks Python splits lines on (vertical tab, form
+# feed, file/group/record separators, next line) and the Unicode line and
+# paragraph separators.
+LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+# The same set inside a regex character class.
+_BREAKS = "".join(re.escape(ch) for ch in sorted(LINE_BREAKS))
+
+# Typing a command that starts another Freefall agent (public #63: under
+# --live the model retyped a `freefall run --live --yes-live ...` it saw on
+# screen into a terminal and pressed Return, at risk 0). Such a command asks;
+# one that also turns the new agent's checks off is refused. Versions before
+# the CLI took whole flag names only read `--yes` as --yes-live and `--no-c`
+# as --no-confirm, so prefixes still count. A command typed in pieces is
+# checked again on Return (typed_line); history recall and aliases are not
+# seen here, and the acting lock (safety/acting.py) stops a second live run.
+_FREEFALL_AGENT = re.compile(
+    rf"""(?:\A|(?<=[\s;&|(`'"{_BREAKS}]))
+        (?:
+            (?:[\w.~:%$-]*[\\/])*(?:python[\d.]*|py)(?:\.exe)?['"]?(?:\s+-[\w.]+)*
+            \s+-m\s+(?:freefall|freefall)(?:\.cli)?
+          | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
+            (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)(?:freefall|freefall)(?:-client)?(?:\.exe)?['"]?
+        )
+        \s+(?:run|serve|connect|mcp)\b""",
+    re.I | re.X,
+)
+_COMMAND_LEAD = frozenset(" \t'\"(`")  # skipped back over before a command start (with any \s)
+_COMMAND_END = re.compile(rf"[;&|`){_BREAKS}]")
+# Separators inside quotes (a task text "open Notes (or Pages); then") do not
+# end the command; a line break does.
+_QUOTED = re.compile(rf"""'[^'{_BREAKS}]*'|"[^"{_BREAKS}]*\"""")
+# --yes-live, --no-confirm and their prefixes; connect's --confirmations off
+# and --confirm yes (a headless client then says yes to every confirmation).
+_CHECKS_OFF = re.compile(
+    r"""(?<!\S)(?:--y[\w-]*|--no-c[\w-]*|--confirmations(?:\s+|=)['"]?off\b|--confirm(?:\s+|=)['"]?yes\b)""",
+    re.I,
+)
+
+
+def at_command_position(text: str, start: int) -> bool:
+    """Whether a shell starts a new command at text[start]: the start of the
+    text or of a line (any of LINE_BREAKS: each types as Return), or after
+    ; & | $(, also opening a subshell or backtick substitution there.
+    Mid-sentence Markdown code and prose are not. Linear: one step back per
+    skipped character (a regex search here grew with the square of the input)."""
+    j = start
+    while j > 0 and (text[j - 1] in _COMMAND_LEAD or text[j - 1].isspace()):
+        j -= 1
+    if j == 0 or text[j - 1] in ";&|" or text[j - 1] in LINE_BREAKS:
+        return True
+    if text[j - 1] == "$" and text[j : j + 1] == "(":
+        return True
+    return any(ch in LINE_BREAKS for ch in text[j:start])
+
+
+# A backslash before any character that types as Return continues the command
+# on the next line, so the command is read as one line.
+_CONTINUATION = re.compile(rf"\\[{_BREAKS}]")
+
+
+def starts_freefall_agent(text: str) -> str | None:
+    """'deny' when the text runs a Freefall agent with its checks off,
+    'confirm' when it runs one at all, else None."""
+    found = None
+    for t in dict.fromkeys(_CONTINUATION.sub("", v) for v in (text, normalize_for_deny(text))):
+        masked = _QUOTED.sub(lambda q: re.sub(r"[;&|`)]", " ", q.group()), t)
+        for m in _FREEFALL_AGENT.finditer(t):
+            end = _COMMAND_END.search(masked, m.end())
+            args = t[m.end() : end.start() if end else len(t)]
+            if at_command_position(t, m.start()) and _CHECKS_OFF.search(args):
+                return "deny"
+            found = "confirm"
+    return found
+
+
+# Windows: Shift+Delete deletes files without the Recycle Bin. Closing asks
+# too (CLOSE_COMBOS below), and so do Run and locking (WINDOWS_SYSTEM_COMBOS).
 WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
+# Windows only (the Win key is `cmd`): Win+R opens the Run box, which starts
+# any command typed into it, and Win+L locks the PC, which ends the session the
+# user is watching. Both ask, like a send.
+WINDOWS_SYSTEM_COMBOS = [{"cmd", "r"}, {"cmd", "l"}]
+SYSTEM_REASON = "opens Run or locks the PC"
 # Quitting an app and closing a window or tab can lose unsaved work and
 # whatever the window held, and the model cannot see what that is: these ask
 # at any risk score, like deleting, and also with confirmations off (the
@@ -170,14 +352,53 @@ WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {
 CLOSE_REASON = "quits or closes"
 
 
+# Possessive: \x41 has one reading (bash takes up to 2 hex or 3 octal
+# digits), so an unclosed $'... never tries every split (it was exponential).
+_ANSI_C = re.compile(r"\$'((?:[\w./-]|\\x[0-9a-fA-F]{1,2}+|\\[0-7]{1,3}+)*+)'")
+_ANSI_C_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})")
+
+
+_ANSI_C_KEEP = re.compile(r"[\w./-]")
+
+
+def _ansi_c_char(m: re.Match) -> str:
+    """A decoded escape, kept only when it is a word character, ".", "/" or
+    "-"; anything else (a line break, ";", "|") reads as "_": bash keeps the
+    decoded character inside the word, so it never splits the line the deny
+    check reads, and the word stays one word. A NUL stays NUL here:
+    _ansi_c_body cuts the string there."""
+    ch = chr(int(m.group(1), 16) if m.group(1) else int(m.group(2), 8))
+    return ch if ch == "\0" or _ANSI_C_KEEP.fullmatch(ch) else "_"
+
+
+def _ansi_c_body(m: re.Match) -> str:
+    """A $'...' string as bash reads it: escapes decoded, and cut at the
+    first NUL ($'\0', $'\x00', $'\000'): bash drops the NUL and the rest of
+    that string, so sudo$'\x00' ls runs sudo ls and su$'\0x'do runs sudo."""
+    return _ANSI_C_ESCAPE.sub(_ansi_c_char, m.group(1)).split("\0", 1)[0]
+
+
+def join_continuations(text: str) -> str:
+    """The text as the shell reads it after a backslash before a line break:
+    both gone, the lines joined with nothing between them (`su\\` Return `do`
+    is `sudo`). Any character that types as Return counts, and so does CR LF."""
+    return _CONTINUATION.sub("", re.sub(r"\\\r\n", "", text))
+
+
 def normalize_for_deny(text: str) -> str:
     """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
     # A backslash before a line break continues the command on the next line.
+    # The shell joins the two with nothing between them; this keeps a space,
+    # and text_rules also checks the text joined the shell's way
+    # (join_continuations), so "su\" Return "do ls" reads as "sudo ls" while
+    # "sudo \" Return "ls" still reads as sudo.
     out = re.sub(r"\\\r?\n", " ", out)
     # Quotes inside or around a bare word vanish in the shell: ba''sh,
-    # b"a"sh, 'sh' and $'curl' run bash, sh and curl.
-    out = re.sub(r"\$'([\w./-]*)'", r"\1", out)
+    # b"a"sh, 'sh' and $'curl' run bash, sh and curl. In $'...' the shell
+    # also reads hex and octal escapes: $'\x73h' and $'\163h' run sh. An
+    # escape that decodes to anything else ($'\x0a', $'\x3b') is "_".
+    out = _ANSI_C.sub(_ansi_c_body, out)
     out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
     # The shell drops a backslash before a letter or digit: s\udo runs sudo.
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
@@ -209,11 +430,6 @@ def is_focus_key(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") in FOCUS_KEYS
 
 
-# Characters that type as Return: line feed and carriage return, Enter
-# (U+0003), the other line breaks Python splits lines on (vertical tab, form
-# feed, file/group/record separators, next line) and the Unicode line and
-# paragraph separators.
-LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 MODIFIER_KEYS = {"cmd", "control", "option", "shift", "fn"}
 CHORD_MODIFIERS = {"cmd", "control", "option"}
 
@@ -243,6 +459,41 @@ def leaves_field_at(text: str) -> int:
 def _tab_then_press(text: str) -> bool:
     i = leaves_field_at(text)
     return i >= 0 and (" " in text[i:] or has_line_break(text[i:]))
+
+
+# The line typed since the last Return. A command typed in pieces (`type
+# "freefall run "`, `type "--live --yes-live"`, `press return`) passes each
+# piece's check, so the Return that runs it checks the whole line again against
+# the deny and agent rules. One record per session (TypedLine), so it spans
+# the session's tasks and direct commands, clicks and focus changes (the gate
+# cannot see what a click did to it); any Return ends it, also one in another
+# field. A lone Delete drops its last character. Not seen: other erase and
+# reorder keys, shell continuation lines, history recall, pasted text
+# (docs/safety.md). A line longer than the cap keeps its tail and its Return
+# asks.
+TYPED_LINE_CAP = 4000
+TYPED_LINE_NOTE = " (the whole typed line)"
+# Control+M is a carriage return and Control+J a line feed in a terminal: both
+# run the line like Return.
+RETURN_CHORDS = [{"control", "m"}, {"control", "j"}]
+
+
+@dataclass
+class TypedLine:
+    """Text typed since the last Return. Shared by reference: the server's
+    gates all hold their session's one, like its held keys."""
+
+    text: str = ""
+    overflow: bool = False
+
+
+def line_after(text: str) -> str | None:
+    """The text after its last line break that ends a line, or None when no
+    line ends in it. A backslash before the break continues the line."""
+    for i in range(len(text) - 1, -1, -1):
+        if text[i] in LINE_BREAKS and not (i > 0 and text[i - 1] == "\\"):
+            return text[i + 1 :]
+    return None
 
 
 def _unside(k: str) -> str:
@@ -476,11 +727,55 @@ class SafetyGate:
         self.live = live
         self.confirmations = confirmations
         self.held: set[str] = set()
+        # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
+        # The server gives every gate of a session the session's record.
+        self.line = TypedLine()
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
+        self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+
+    @property
+    def typed_line(self) -> str:
+        return self.line.text
+
+    @typed_line.setter
+    def typed_line(self, value: str) -> None:
+        self.line.text = value
+
+    @property
+    def typed_overflow(self) -> bool:
+        return self.line.overflow
+
+    @typed_overflow.setter
+    def typed_overflow(self, value: bool) -> None:
+        self.line.overflow = value
+
+    def chords(self) -> bool:
+        """Typed characters go down as chords (a held Cmd, Control or Option), not text."""
+        return bool(self.held_keys() & CHORD_MODIFIERS)
+
+    def enters_line(self, cmd: Command) -> bool:
+        """The line runs: Return goes down (`press` or `hold` of it, or typed
+        text with a line break), or Control+M or Control+J, as a combo or as a
+        typed m or j under a held Control."""
+        if cmd.verb == "press":
+            keys = {_unside(k) for k in cmd.args["keys"]}
+        elif cmd.verb == "hold":
+            keys = {_unside(str(cmd.args.get("key")))}
+        elif cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            if "control" in self.held_keys():
+                return any(typed_key(ch) in ("m", "j", "return") for ch in text)
+            return has_line_break(text)
+        else:
+            return False
+        if "return" in keys:
+            return True
+        keys |= self.held_keys() & {"control"}
+        return any(c <= keys for c in RETURN_CHORDS)
 
     def keys_down(self, cmd: Command, held: Iterable[str] = ()) -> set[str]:
         """The keys a press or key hold puts down together, with the keys
@@ -509,17 +804,35 @@ class SafetyGate:
             return Verdict("confirm", f"{CLOSE_REASON}: {combo}")
         if any(c <= keys for c in self.send_combos):
             return Verdict("confirm", f"sends: {combo}")
+        if any(c <= keys for c in self.system_combos):
+            return Verdict("confirm", f"{SYSTEM_REASON}: {combo}")
+        return None
+
+    def text_rules(self, text: str) -> Verdict | None:
+        """The deny and agent rules for typed text, on one `type` line or on
+        the whole line typed before a Return (`typed_line`)."""
+        # The Windows check reads the raw text: normalize_for_deny drops
+        # backslashes, which are path separators on Windows.
+        joined = join_continuations(text)
+        if (
+            DENY_TEXT.search(normalize_for_deny(text))
+            or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
+            or (self.platform == "windows" and windows_deny(text))
+        ):
+            return Verdict("deny", "dangerous shell text")
+        agent = starts_freefall_agent(text)
+        if agent == "deny":
+            return Verdict("deny", "starts another Freefall agent with its checks off")
+        if agent == "confirm":
+            return Verdict("confirm", "starts another Freefall agent")
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
-            # The Windows check reads the raw text: normalize_for_deny drops
-            # backslashes, which are path separators on Windows.
-            if DENY_TEXT.search(normalize_for_deny(text)) or (
-                self.platform == "windows" and WINDOWS_DENY_TEXT.search(text)
-            ):
-                return Verdict("deny", "dangerous shell text")
+            v = self.text_rules(text)
+            if v is not None:
+                return v
             if has_line_break(text):
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
@@ -751,6 +1064,10 @@ class SafetyGate:
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
                 v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
+        line = self.line_check(cmd)
+        if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
+            # Escalate only: a Return runs the whole line typed before it.
+            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
@@ -764,6 +1081,41 @@ class SafetyGate:
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
+
+    def line_check(self, cmd: Command) -> Verdict | None:
+        """On a Return, the deny and agent rules on the whole line typed since
+        the last one (with this line's own text, if it types the Return).
+        Reads `typed_line` only, so calling it twice is the same."""
+        if not self.enters_line(cmd) or not (self.typed_line or self.typed_overflow):
+            return None
+        typed = cmd.verb in TEXT_VERBS and not self.chords()
+        line = self.typed_line + (cmd.args["text"] if typed else "")
+        v = self.text_rules(line)
+        if v is not None:
+            return Verdict(v.action, v.reason + TYPED_LINE_NOTE)
+        if self.typed_overflow:
+            return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
+        return None
+
+    def track_line(self, cmd: Command) -> None:
+        """Update `typed_line` after a line that runs (command order)."""
+        if cmd.verb in TEXT_VERBS and not self.chords():
+            line = self.typed_line + cmd.args["text"]
+            rest = line_after(line)
+            if rest is not None:
+                line, self.typed_overflow = rest, False
+        elif self.enters_line(cmd):
+            if not self.typed_line.endswith("\\"):
+                self.typed_line, self.typed_overflow = "", False
+                return
+            line = self.typed_line + "\n"  # a backslash continues the line
+        elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:
+            line = self.typed_line[:-1]
+        else:
+            return
+        if len(line) > TYPED_LINE_CAP:
+            line, self.typed_overflow = line[-TYPED_LINE_CAP:], True
+        self.typed_line = line
 
     def closes(self, cmd: Command) -> str | None:
         """The close reason when the line, with the keys held now, quits an
@@ -806,6 +1158,7 @@ class SafetyGate:
                     self.held.clear()
                 else:
                     self.held.discard(cmd.args["key"])
+            self.track_line(cmd)
         return v
 
 
@@ -813,7 +1166,9 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
     prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
     try:
         async with asyncio.timeout(60):
-            answer = await asyncio.to_thread(input, prompt)
+            # Keys typed before the prompt opened are discarded; a failed
+            # discard raises, so it counts as no.
+            answer = await asyncio.to_thread(ask_line, prompt)
     except Exception:
         return False
     return answer.strip().lower() in {"y", "yes"}
