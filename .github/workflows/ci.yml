@@ -10,7 +10,10 @@ name: CI
 on:
   push:
     branches: [main]
+  # Pull requests into main only: a stacked PR runs again once it is
+  # retargeted to main, so a run against another base is wasted.
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
