@@ -231,6 +231,31 @@ def test_windows_prints_the_msi_link(tmp_path, linux_release):
     assert not (tmp_path / "x").exists()
 
 
+@pytest.mark.parametrize("version", ["v0.2.0-copilot.1", "v1.2.3"])
+def test_a_release_tag_can_be_picked(tmp_path, version):
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "FREEFALL_OS": "MINGW64_NT-10.0",
+        "FREEFALL_VERSION": version,
+    }
+    r = subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert f"/releases/download/{version}/Freefall-windows-x64.msi" in r.stdout
+
+
+@pytest.mark.parametrize("version", ["latest", "v1;rm -rf ~", "v1/../x", "v1 2"])
+def test_a_bad_release_tag_is_refused(tmp_path, version):
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "FREEFALL_OS": "MINGW64_NT-10.0",
+        "FREEFALL_VERSION": version,
+    }
+    r = subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode != 0 and "FREEFALL_VERSION must be a release tag" in r.stderr
+
+
 def test_unrendered_template_refuses_to_guess_a_repo(tmp_path):
     if "{{REPO_SLUG}}" not in SCRIPT.read_text(encoding="utf-8"):
         pytest.skip("rendered copy")
