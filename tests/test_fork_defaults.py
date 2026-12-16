@@ -60,3 +60,14 @@ def test_doctor_without_a_copilot_cli(monkeypatch):
 def test_no_model_reachable_suggests_copilot_first():
     fixes = doctor_fixes([], set(), set(), Config(provider="openrouter:x/y", decider="local"), (None, None))
     assert any("run copilot login, then --provider copilot:" in f for f in fixes)
+
+
+def test_copilot_grounding_uses_the_models_own_coordinate_space(no_files):
+    from freefall.commands import NORM1000, PIXELS, coordinate_space
+    from freefall.live.resolve import ProviderGrounder
+
+    assert config.load_config().grounder == "copilot:claude-haiku-5.5"
+    g = ProviderGrounder("copilot:claude-haiku-5.5", Config())
+    assert coordinate_space(g.provider) == PIXELS
+    assert coordinate_space(ProviderGrounder("copilot:gemini-4-hydrogen", Config()).provider) == NORM1000
+    assert coordinate_space(ProviderGrounder("copilot:", Config()).provider) == PIXELS
