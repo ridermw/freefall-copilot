@@ -25,7 +25,9 @@ def test_text_and_voice_requests_reach_session_setup_unchanged(monkeypatch, args
     start = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "_run_async", start)
 
-    assert cli.main(["run", "--provider", "fake:demo", *args]) == 0
+    # The fork keeps voice on this Mac by default; this checks the request, not the speech model.
+    stt = ["--stt", "openai:gpt-4o-mini-transcribe"] if "--text" not in args else []
+    assert cli.main(["run", "--provider", "fake:demo", *stt, *args]) == 0
     start.assert_awaited_once()
     request, _ = start.await_args.args
     assert request.text == ("  keep spaces  " if "--text" in args else None)

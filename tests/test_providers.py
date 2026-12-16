@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from freefall.config import Config, load_config, split_spec
+from freefall.config import FORK_DEFAULTS, Config, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, ProviderError
@@ -197,7 +197,7 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     )
     cfg = load_config()
     assert cfg.max_turns == 3  # harmless settings still apply
-    defaults = Config()
+    defaults = Config(**FORK_DEFAULTS)  # the fork's defaults
     assert cfg.decider == defaults.decider and cfg.risk_threshold == defaults.risk_threshold
     assert cfg.confirmations is True  # a cloned repo cannot turn off ask-before-send/delete/pay
     assert cfg.dexter_url == "" and cfg.key_envs["openai"] == ["OPENAI_API_KEY"]
@@ -223,7 +223,7 @@ def test_working_folder_config_cannot_pick_where_voice_or_screen_go(tmp_path, mo
         'max_turns = 3\nstt = "deepseek:asr"\nprovider = "deepseek:deepseek-flash"\n', encoding="utf-8"
     )
     cfg = load_config()
-    defaults = Config()
+    defaults = Config(**FORK_DEFAULTS)  # the fork's defaults
     assert cfg.max_turns == 3  # harmless settings still apply
     assert cfg.stt == defaults.stt and cfg.provider == defaults.provider
     assert "ignoring stt, provider" in capsys.readouterr().err
@@ -259,7 +259,7 @@ def test_working_folder_config_cannot_pick_where_frames_voice_or_logs_go(tmp_pat
     (tmp_path / "freefall.toml").write_text(f"max_turns = 3\n{key} = {literal}\n", encoding="utf-8")
     cfg = load_config()
     assert cfg.max_turns == 3  # harmless settings still apply
-    assert getattr(cfg, key) == getattr(Config(), key)
+    assert getattr(cfg, key) == getattr(Config(**FORK_DEFAULTS), key)  # the fork's defaults
     assert f"ignoring {key} from ./freefall.toml" in capsys.readouterr().err
     # An explicit --config path keeps full trust.
     assert getattr(load_config(tmp_path / "freefall.toml"), key) == value

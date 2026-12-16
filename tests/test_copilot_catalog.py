@@ -53,6 +53,32 @@ def test_the_copilot_catalog_is_cached_like_the_others(tmp_path):
     assert stale.source.startswith("stale cache") and "copilot login" in stale.source
 
 
+def test_a_copilot_cli_that_stops_answering_the_model_list_times_out(monkeypatch):
+    import asyncio
+
+    import pytest
+
+    from freefall.providers import copilot_runtime as rt
+
+    closed = []
+
+    async def hang():
+        await asyncio.sleep(60)
+
+    async def acquire(cfg):
+        return SimpleNamespace(client=SimpleNamespace(list_models=hang))
+
+    async def close_all():
+        closed.append(True)
+
+    monkeypatch.setattr(rt, "acquire", acquire)
+    monkeypatch.setattr(rt, "close_all", close_all)
+    monkeypatch.setattr(catalog, "COPILOT_LIST_TIMEOUT_S", 0.05)
+    with pytest.raises(catalog.CatalogError, match="did not list its models in"):
+        catalog.copilot_models(Config())
+    assert closed == [True]  # the CLI is stopped either way
+
+
 def test_freefall_models_accepts_copilot():
     from freefall.cli import build_parser
 
