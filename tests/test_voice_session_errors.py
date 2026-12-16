@@ -80,7 +80,29 @@ def test_local_whisper_connection_error_does_not_show_the_address(session, monke
         stt.LocalWhisper, "_client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(offline))
     )
     asyncio.run(session.listen(SPEECH))
-    session.emit.assert_awaited_once_with("error", code="audio", message="Cannot reach the speech service.")
+    # #544: names the missing local server (port public #628), still without the address.
+    session.emit.assert_awaited_once_with("error", code="audio", message="No local Whisper server. See Settings.")
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        (httpx.ReadTimeout("private address"), "Speech service timed out. Try again."),
+        (httpx.RemoteProtocolError("private address"), "Speech service connection failed."),
+    ],
+)
+def test_a_local_whisper_that_answers_badly_is_not_called_missing(session, monkeypatch, failure, message):
+    session.cfg.stt = "whisper-local"
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://127.0.0.1:8178/v1")
+
+    def answers_badly(request):
+        raise failure
+
+    monkeypatch.setattr(
+        stt.LocalWhisper, "_client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(answers_badly))
+    )
+    asyncio.run(session.listen(SPEECH))
+    session.emit.assert_awaited_once_with("error", code="audio", message=message)
 
 
 @pytest.mark.parametrize(

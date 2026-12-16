@@ -19,6 +19,7 @@ import json
 import re
 import sys
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -53,6 +54,8 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+ACT_LINE_LIMIT = 12
+
 TOOLS = [
     ToolSpec(
         "act",
@@ -60,7 +63,11 @@ TOOLS = [
         {
             "type": "object",
             "properties": {
-                "lines": {"type": "array", "items": {"type": "string"}, "description": "One command per item."}
+                "lines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": f"One command per item, at most {ACT_LINE_LIMIT} per call.",
+                }
             },
             "required": ["lines"],
         },
@@ -162,6 +169,10 @@ def diff_box(
     return frac, full
 
 
+QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
+# The denial count when a tool call was queued, carried into its task.
+_QUEUED_DENIALS: ContextVar[int | None] = ContextVar("queued_denials", default=None)
+
 # Outcome words that mean the line did not run. They also appear inside text
 # the user asked to type, so only the outcome is inspected, never the command.
 _ACT_FAIL = ("denied", "error", "skipped", "busy", "refused")
@@ -197,6 +208,18 @@ def _trailing_group(text: str) -> str | None:
             if depth == 0:
                 return text[i + 1 : -1]
     return None
+
+
+def act_denied(status: str) -> bool:
+    """True when one `act` or `draw` result says the safety gate or the user
+    denied that line, or the brain refused it (a Windows Drive type over the
+    limit, a mode that never sends it): a bare `denied: ...` or the brain's
+    trailing `(denied: ...)` or `(refused: ...)` group. Acts queued behind it
+    are dropped, so a queued Enter never submits around a refused type."""
+    text = (status or "").strip()
+    if text.startswith("denied"):
+        return True
+    return (_trailing_group(text) or "").startswith(("denied", "refused"))
 
 
 def act_failed(status: str) -> bool:
@@ -267,6 +290,9 @@ class LiveAgent:
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
+        # Bumped when an act or draw line is denied. A call queued behind the
+        # denied one (waiting on act_lock) sees it change and does not run.
+        self.denials = 0
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
@@ -403,7 +429,14 @@ class LiveAgent:
                 if ev.call_id in self._answered:
                     await self._reply(ev, self._answered[ev.call_id])
                 return
-            t = asyncio.create_task(self._tool(ev))
+            # The task keeps the denial count from when the call is queued, not
+            # when it first runs: a call in the same burst as one refused
+            # without waiting is dropped too.
+            token = _QUEUED_DENIALS.set(self.denials)
+            try:
+                t = asyncio.create_task(self._tool(ev))
+            finally:
+                _QUEUED_DENIALS.reset(token)
             self.tasks.add(t)
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
@@ -566,13 +599,32 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
+    def _denials_when_queued(self) -> int:
+        queued = _QUEUED_DENIALS.get()
+        return self.denials if queued is None else queued
+
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        # Refuse an oversized batch before taking the turn or sending a line.
+        # Running only its first lines and reporting success would make the
+        # model retry the whole batch and repeat the part that already ran.
+        denials = self._denials_when_queued()
+        if len(lines) > ACT_LINE_LIMIT:
+            # Counted like a denial, in queue order: calls queued behind it
+            # (a press return after the text) are dropped too.
+            async with self.act_lock:
+                if self.denials != denials:
+                    return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
+                self.denials += 1
+            return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        batch = tuple(lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
         async with self.act_lock:
+            if self.denials != denials:
+                return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -583,7 +635,7 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
-                for line in lines[:12]:
+                for line in batch:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
@@ -592,6 +644,8 @@ class LiveAgent:
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
                     if act_failed(status):
+                        if act_denied(status):
+                            self.denials += 1
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
@@ -602,6 +656,9 @@ class LiveAgent:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        # Taken before the first target lookup: an act denied while this draw
+        # waits for one drops the draw too.
+        denials = self._denials_when_queued()
         frame = self.s.ring.newest()
         ready: list[str] = []
         for line in lines[:12]:
@@ -620,8 +677,13 @@ class LiveAgent:
                 return {"ok": False, "error": f"{line!r}: {reason}"}
             ready.append(p.raw)
         async with self.act_lock:
+            if self.denials != denials:
+                return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
             out = await self.s.live_act(ready)
-        return {"ok": not any("denied" in o or "error" in o or "not drawn" in o for o in out), "done": out}
+            if any(act_denied(o) for o in out):
+                self.denials += 1
+        failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
+        return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:

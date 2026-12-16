@@ -14,6 +14,7 @@ from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -34,6 +35,27 @@ def target(cmd, frame):
 
 
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
+
+# Windows Drive types one character per SendInput call with a 15 ms pause
+# (keys.rs TYPE_GAP_MS, public #939, #1129): 1,000 characters take about 15 s,
+# inside the 30 s the brain waits for a command. A longer line is refused here
+# before it gets a command id, and the model is told to split it.
+WINDOWS_DRIVE_TYPE_CHARS = 1_000
+
+
+def type_too_long(cmd: Command, mode: str, platform: str | None) -> str | None:
+    """The refusal for a Windows Drive `type` line over
+    WINDOWS_DRIVE_TYPE_CHARS characters, else None."""
+    if cmd.verb != "type" or mode != "drive" or resolve_platform(platform) != "windows":
+        return None
+    n = len(cmd.args.get("text", ""))
+    if n <= WINDOWS_DRIVE_TYPE_CHARS:
+        return None
+    return (
+        f"type of {n} characters refused: Windows Drive types at most {WINDOWS_DRIVE_TYPE_CHARS} "
+        f"characters in one type line. Nothing was typed. Split the text into type lines of at most "
+        f"{WINDOWS_DRIVE_TYPE_CHARS} characters each."
+    )
 
 
 def crop_png(frame, a):
@@ -445,6 +467,8 @@ class SessionBrain(Brain):
             return  # over a limit or not drawable on this client: no command id, the run goes on
         if self.skips_past_stroke_limit(cmd, timing, assessment):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
+        if self.refuses_long_type(cmd, timing, assessment):
+            return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -507,6 +531,36 @@ class SessionBrain(Brain):
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
 
+    def refuses_long_type(self, cmd, timing, assessment) -> bool:
+        """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused
+        before it gets a command id or reaches the gate. The rest of the turn
+        is skipped (a Return after it must not submit half a text) and the
+        model is told to split the line; refused too often in a row, the task
+        stops, as for a client refusal."""
+        s = self.executor.s
+        why = type_too_long(cmd, s.mode, s.platform)
+        if why is None:
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["type_too_long"] = True
+        self.confirmed.append(f"type ({len(cmd.args['text'])} characters) (refused: too long for Windows Drive)")
+        self.print(f"  REFUSED type of {len(cmd.args['text'])} characters: over {WINDOWS_DRIVE_TYPE_CHARS}")
+        self._log("type_too_long", chars=len(cmd.args["text"]))
+        self._finish_timing(timing)
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        if self._recoveries < MAX_RECOVERIES:
+            self._recoveries += 1
+            self.feedback.append(why)
+        else:
+            self.killswitch.trigger("command failed or denied")
+        return True
+
     async def report(self, timing):
         c = timing.clocks()
         await self.executor.s.emit(
@@ -524,6 +578,8 @@ class SessionBrain(Brain):
     async def report_updates(self):
         """Re-send clocks that gained app response or feedback since."""
         for t in self.timings:
+            if "cmd_id" not in t.extra:
+                continue  # refused before it got a command id (a long Windows Drive type, a mode refusal)
             if t.app_response_t is not None and t.extra.get("reported") != (
                 t.app_response_t,
                 t.feedback_t,
