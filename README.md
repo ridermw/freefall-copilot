@@ -36,6 +36,8 @@ The goal: plan with your **GitHub Copilot** plan through the GitHub Copilot SDK,
 
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/ridermw/freefall-copilot/releases).
 
+> **This fork has no published release yet.** The DMG button and the one-line installer below work once the first fork release (`v0.2.0-copilot.1`) is out; until then they fail at the download step, so build from source (further down).
+
 <p>
   <a href="https://github.com/ridermw/freefall-copilot/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
 </p>

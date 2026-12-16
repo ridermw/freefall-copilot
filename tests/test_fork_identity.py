@@ -45,6 +45,7 @@ def test_rewrite_moves_links_and_is_idempotent():
         "* @walidboulanouar\n"
         "git clone https://github.com/walidboulanouar/freefall && cd freefall\n"
         "git clone https://github.com/walidboulanouar/freefall\ncd freefall\nmake app\n"
+        "git clone https://github.com/walidboulanouar/freefall.git && cd freefall\n"
     )
     once = fi.rewrite(text)
     assert "walidboulanouar" not in once
@@ -56,6 +57,7 @@ def test_rewrite_moves_links_and_is_idempotent():
         "* @ridermw\n"
         "git clone https://github.com/ridermw/freefall-copilot && cd freefall-copilot\n"
         "git clone https://github.com/ridermw/freefall-copilot\ncd freefall-copilot\nmake app\n"
+        "git clone https://github.com/ridermw/freefall-copilot.git && cd freefall-copilot\n"
     )
     assert fi.rewrite(once) == once
 

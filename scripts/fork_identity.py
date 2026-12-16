@@ -45,7 +45,10 @@ UPSTREAM_MARKS = re.compile(r"walidboulanouar|freefall\.run")
 # Whole-text rules, after RULES. They only match fork links, never a KEEP line.
 # The clone lands in freefall-copilot/, so `cd` there (same line or the next).
 TEXT_RULES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(github\.com/ridermw/freefall-copilot(?: && |\n))cd freefall" + _END), r"\1cd freefall-copilot"),
+    (
+        re.compile(r"(github\.com/ridermw/freefall-copilot(?:\.git)?(?: && |\n))cd freefall" + _END),
+        r"\1cd freefall-copilot",
+    ),
 ]
 
 FILES = [
