@@ -7,7 +7,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/ridermw/freefall-copilot/actions/workflows/ci.yml"><img src="https://github.com/ridermw/freefall-copilot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
@@ -20,18 +20,28 @@
 
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+## About this fork
+
+**freefall-copilot** is an unofficial fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar. <!-- keep-upstream -->
+It plans with your **GitHub Copilot** plan through the GitHub Copilot SDK: sign in once with `copilot login` and no API key is needed. Your voice is turned into text on your Mac.
+
+- Not affiliated with, or endorsed by, GitHub or the Freefall author. "GitHub" and "Copilot" are trademarks of GitHub, Inc.
+- Copilot model use counts against your Copilot plan, including premium-request multipliers.
+- Upstream changes are merged in on a schedule. Report fork-specific problems [here](https://github.com/ridermw/freefall-copilot/issues), and upstream problems [upstream](https://github.com/walidboulanouar/freefall/issues). <!-- keep-upstream -->
+- MIT licensed, like upstream (see [LICENSE](LICENSE)). All credit for Freefall itself goes to its author and contributors.
+
 ## Install
 
-macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/ridermw/freefall-copilot/releases).
 
 <p>
-  <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
+  <a href="https://github.com/ridermw/freefall-copilot/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
 </p>
 
 One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
 
 ```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
+curl -fsSL https://ridermw.github.io/freefall-copilot/install.sh | sh
 ```
 
 Homebrew is not published yet. Use the one-line installer or the DMG above.
@@ -39,7 +49,7 @@ Homebrew is not published yet. Use the one-line installer or the DMG above.
 From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
+git clone https://github.com/ridermw/freefall-copilot && cd freefall-copilot
 make app                      # Python brain in .venv + Freefall.app, one command
 open app/build/Freefall.app
 ```
@@ -474,7 +484,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/ridermw/freefall-copilot/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 ## Roadmap
 
