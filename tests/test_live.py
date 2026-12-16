@@ -14,7 +14,7 @@ from PIL import Image
 from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
-from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
+from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_denied, act_failed, voiced
 from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
@@ -786,6 +786,14 @@ def test_grounder_follows_the_provider_coordinate_space():
     px = Stub("pixels", "click 500 500")
     assert asyncio.run(grounder(px).locate("Search", frame)) == (500, 500)
     assert "1000x800" in px.prompt
+
+
+def test_a_refused_line_drops_the_acts_queued_behind_it_like_a_denied_one():
+    assert act_denied("type (1001 characters) (refused: too long for Windows Drive)")
+    assert act_denied("press escape (refused: guide mode never acts)")
+    assert act_denied("click 1 2 (denied: risk 1.00 (not confirmed))")
+    assert not act_denied('type "refused: denied" (ok)')
+    assert not act_denied("press return (error: stale_target)")
 
 
 def test_act_failed_ignores_words_inside_the_command():

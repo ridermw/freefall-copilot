@@ -209,12 +209,14 @@ def _trailing_group(text: str) -> str | None:
 
 def act_denied(status: str) -> bool:
     """True when one `act` or `draw` result says the safety gate or the user
-    denied that line: a bare `denied: ...` or the brain's trailing
-    `(denied: ...)` group."""
+    denied that line, or the brain refused it (a Windows Drive type over the
+    limit, a mode that never sends it): a bare `denied: ...` or the brain's
+    trailing `(denied: ...)` or `(refused: ...)` group. Acts queued behind it
+    are dropped, so a queued Enter never submits around a refused type."""
     text = (status or "").strip()
     if text.startswith("denied"):
         return True
-    return (_trailing_group(text) or "").startswith("denied")
+    return (_trailing_group(text) or "").startswith(("denied", "refused"))
 
 
 def act_failed(status: str) -> bool:
