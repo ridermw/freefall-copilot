@@ -36,8 +36,8 @@ are closed without running CI.
    passes. Paste its last lines into the "`make ci` output" section of the
    pull request template.
 3. **Review your own change.** If you have GitHub Copilot, run `/review` in
-   Copilot CLI (or your editor) on your plan, not this repository's, and fix
-   what it finds.
+   Copilot CLI (or your editor) on your own Copilot plan, not this
+   repository's, and fix what it finds.
 4. **Keep it small:** one change per pull request, with tests (see Rules).
 5. **Fill in every section of the pull request template** and tick the
    checklist honestly.

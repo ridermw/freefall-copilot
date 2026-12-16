@@ -20,7 +20,7 @@
 
 ## Checklist
 
-- [ ] Outside contributors: I opened or linked an issue first, and pasted a passing `make ci` above.
+- [ ] Outside contributors: I linked the issue for this change (not needed for a small fix), and pasted a passing `make ci` above.
 - [ ] `make ci` passes on my machine (CI runs the same checks; see CONTRIBUTING.md).
 - [ ] Tests cover the change, offline: fake provider, synthetic frames, no network, no real input.
 - [ ] No new dependency, or it is pinned to an exact version and the reason is in the PR.
