@@ -355,7 +355,12 @@ def register_tools(specs: Sequence[ToolSpec], handler: ToolHandler) -> list[Any]
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # the model reads the error and can retry
-                return ToolResult(text_result_for_llm=f"error: {str(exc)[:300]}", result_type="failure")
+                from ..redact import redact_provider_text
+
+                # Redacted in full before the cut: no key reaches the model, not even half of one.
+                return ToolResult(
+                    text_result_for_llm=f"error: {redact_provider_text(str(exc))[:300]}", result_type="failure"
+                )
             return ToolResult(text_result_for_llm=str(text), result_type="success")
 
         return Tool(

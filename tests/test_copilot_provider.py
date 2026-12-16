@@ -771,6 +771,8 @@ def test_freefall_tools_skip_copilot_permissions_and_report_errors_to_the_model(
         seen.append((name, args))
         if args.get("target") == "boom":
             raise ValueError("no such element")
+        if args.get("target") == "leak":
+            raise RuntimeError("HTTP 401 for token gho_" + "Ab1" * 12)
         return "queued"
 
     spec = ToolSpec(
@@ -787,8 +789,10 @@ def test_freefall_tools_skip_copilot_permissions_and_report_errors_to_the_model(
     boom = asyncio.run(call({"target": "boom"}))
     assert ok.result_type == "success" and ok.text_result_for_llm == "queued"
     assert bad.result_type == "failure" and "JSON object" in bad.text_result_for_llm
+    leak = asyncio.run(call({"target": "leak"}))
     assert boom.result_type == "failure" and "no such element" in boom.text_result_for_llm
-    assert seen == [("click", {"target": "Send"}), ("click", {"target": "boom"})]
+    assert leak.result_type == "failure" and "gho_" not in leak.text_result_for_llm
+    assert seen == [("click", {"target": "Send"}), ("click", {"target": "boom"}), ("click", {"target": "leak"})]
 
 
 # ------------------------------------------------------------------ finding the CLI (5A)
