@@ -913,7 +913,14 @@ fn a_backslash_newline_deny_is_joined_like_python() {
     // (`join_continuations`), so `r\<newline>m -rf /` is `rm -rf /`. Rust's
     // normalize_for_deny keeps a space, so rule_check needs the second pass.
     let mac = Rules::new(Platform::Macos);
-    for text in ["r\\\nm -rf /", "su\\\ndo ls", "rm -rf /"] {
+    // Any character that types as Return ends the line, as in Python.
+    for text in [
+        "r\\\nm -rf /",
+        "su\\\ndo ls",
+        "rm -rf /",
+        "r\\\u{2028}m -rf /",
+        "su\\\u{b}do ls",
+    ] {
         let cmd = Command {
             verb: "type".to_string(),
             text: Some(text.to_string()),

@@ -198,11 +198,20 @@ pub fn normalize_for_deny(text: &str) -> String {
 /// before a line break. Both are gone and the lines join with nothing between
 /// them (`su\` Return `do` is `sudo`). `normalize_for_deny` keeps a space, so
 /// `rule_check` runs a second deny pass on this text, as Python's `text_rules`
-/// does.
+/// does. Like Python's, a break is any character that types as Return
+/// (`LINE_BREAKS`), not only LF.
 pub fn join_continuations(text: &str) -> String {
     let joined = text.replace("\\\r\n", "");
-    let n = normalizer();
-    n.continuation.replace_all(&joined, "").into_owned()
+    let mut out = String::with_capacity(joined.len());
+    let mut chars = joined.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| crate::rules::LINE_BREAKS.contains(n)) {
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
