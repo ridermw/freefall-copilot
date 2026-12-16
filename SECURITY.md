@@ -4,7 +4,7 @@ Freefall can see your screen and, in `--live` mode, control your mouse and keybo
 
 ## Reporting a vulnerability
 
-Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+Please report privately with a [security advisory on this fork](https://github.com/ridermw/freefall-copilot/security/advisories/new). Do not open a public issue for vulnerabilities. We aim to reply within 7 days. Problems in upstream Freefall code that also affect upstream should be reported to the upstream maintainers as well.
 
 ## What the project guarantees
 

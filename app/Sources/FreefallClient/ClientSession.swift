@@ -7,6 +7,11 @@ public struct SessionConfig {
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
     public var driveConsent = false
+    /// The owner token of the brain the app started (BrainProcess), sent in
+    /// session.create so that brain honors the user's Drive consent,
+    /// confirmations and Live provider. nil for any other brain: there the
+    /// brain's own settings decide and this client can only be stricter.
+    public var ownerToken: String?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
@@ -196,6 +201,11 @@ public final class ClientSession {
             return bundle
         }
         executor.targetBrowser = browser
+        // Private Drive types only while the app capture is bound to is in front.
+        executor.boundTarget = { [weak self] in
+            guard let self, self.config.isPrivate else { return nil }
+            return self.capturer?.bound
+        }
         simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -301,6 +311,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            if let token = config.ownerToken { o["owner_token"] = .string(token) }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
@@ -995,7 +1006,11 @@ public final class ClientSession {
             finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
             return
         }
-        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        // inspect posts no input, and the brain cuts its zoom from the turn's
+        // own frame: a screen that changed since is not a reason to fail it
+        // (public #938).
+        let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
+        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }

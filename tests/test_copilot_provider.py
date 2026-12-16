@@ -78,6 +78,8 @@ class FakeSession:
         self.sent.append((text, attachments))
         if self.client.send_error:
             raise self.client.send_error
+        if self.client.send_hangs:
+            await asyncio.sleep(3600)
 
         async def play():
             for e in self.client.script:
@@ -108,6 +110,7 @@ class FakeClient:
         self.auth = SimpleNamespace(is_authenticated=True, auth_type="user", login="octo")
         self.script = list(REPLY)
         self.send_error = None
+        self.send_hangs = False
         self.reported_tools = None
         self.reported_skills: list = []
         self.reported_servers: list = []
@@ -176,6 +179,10 @@ def test_a_turn_streams_lines_from_a_locked_down_session_and_deletes_it(tmp_path
         assert s.opts["tools"] == {"definitions": [], "available_tools": []}
         assert s.opts["state"] == {"infinite_sessions": {"enabled": False}, "memory": {"enabled": False}}
         assert s.opts["hooks"]["enable_repository_hooks"] is False and s.opts["hooks"]["enable_host_hooks"] is False
+        assert s.opts["skills"] == {"enabled": False} and s.opts["extensions"] == {"enabled": False}
+        assert s.opts["instructions"] == {"skip_custom_instructions": True}
+        assert s.opts["mcp"] == {"servers": {}, "enable_apps": False} and s.opts["github"]["telemetry_enabled"] is False
+        assert s.opts["git"] == {"enable_host_git_operations": False, "coauthor_enabled": False}
         assert s.opts["model"] == "gpt-5.6-luna" and s.opts["events"] == {"streaming": True}
         text, att = s.sent[0]
         assert text == "Task: open a new Safari tab"
@@ -357,6 +364,128 @@ def test_consumers_share_one_runtime_until_close_all(tmp_path, made):
     asyncio.run(run())
 
 
+def test_a_stalled_session_end_stops_the_runtime_instead_of_blocking(tmp_path, made, monkeypatch):
+    monkeypatch.setattr(rt, "END_TIMEOUT_S", 0.05)
+
+    async def run():
+        p = provider(tmp_path, made())
+        await p.warm()
+        c = made.clients[0]
+        forced = []
+
+        async def stall(*a):
+            await asyncio.sleep(3600)
+
+        async def force_stop():
+            forced.append(True)
+
+        c.delete_session = stall
+        c.stop = stall
+        c.force_stop = force_stop
+        async with asyncio.timeout(2):  # the turn and its teardown finish promptly
+            assert "press" in "".join(await collect(p))
+        assert forced and not Path(c.home).exists()
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_the_real_client_keeps_the_keychain_for_copilot_login(tmp_path):
+    """SDK mode "empty" sets COPILOT_DISABLE_KEYTAR=1 and hides `copilot login`."""
+    pytest.importorskip("copilot")
+    client = rt._default_client_factory("/opt/copilot", {"PATH": "/usr/bin"}, str(tmp_path))
+    assert client._options.mode == "coding-agent"
+
+
+def test_a_send_that_is_never_acknowledged_times_out(tmp_path, made):
+    async def run():
+        p = provider(tmp_path, made(send_hangs=True))
+        p.turn_timeout_s = 0.05
+        async with asyncio.timeout(2):
+            with pytest.raises(rt.CopilotError, match="longer than"):
+                await collect(p)
+        assert made.clients[0].stopped  # restarted on the next request
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_a_cancel_during_cleanup_still_deletes_the_record(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+        session = await runtime.new_session("auto", "SYSTEM")
+
+        async def slow_delete(sid):
+            await asyncio.sleep(0.05)
+            c.deleted.append(sid)
+
+        c.delete_session = slow_delete
+        task = asyncio.ensure_future(runtime.end_session(session))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert c.deleted == [session.session_id]  # deleted before the cancel went on
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+@posix_only
+def test_creating_a_home_waits_for_another_brains_sweep(tmp_path):
+    import fcntl
+    import threading
+
+    root = tmp_path / "copilot-home"
+    root.mkdir()
+    fd = os.open(root / ".sweep.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # another brain is sweeping
+    made_homes: list = []
+    t = threading.Thread(target=lambda: made_homes.append(rt.PrivateHome.create(root, user_home=tmp_path / "x")))
+    t.start()
+    t.join(0.2)
+    assert t.is_alive() and not [p for p in root.iterdir() if p.is_dir()]
+    os.close(fd)
+    t.join(5)
+    assert made_homes and made_homes[0].path.exists()
+    made_homes[0].remove()
+
+
+def test_a_relative_data_dir_still_gives_an_absolute_home(tmp_path, made, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    async def run():
+        await rt.acquire(Config(data_dir="saved"), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+        assert Path(c.home).is_absolute() and c.env["COPILOT_HOME"] == c.home
+        assert Path(c.home).parent == tmp_path / "saved" / "copilot-home"
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+
+        async def slow_stop():
+            await asyncio.sleep(0.05)
+            c.stopped = True
+
+        c.stop = slow_stop
+        task = asyncio.ensure_future(runtime.close())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert c.stopped and not runtime.home.path.exists()
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
 def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
     async def run():
         cfg = Config(data_dir=str(tmp_path / "data"))
@@ -473,6 +602,8 @@ def test_a_secret_cut_by_the_length_limit_is_still_redacted(monkeypatch):
 def test_a_token_in_an_sdk_error_never_reaches_the_message():
     err = rt.classify(RuntimeError("auth failed for Bearer abcdefghijklmnopqrstuvwxyz123456"))
     assert "abcdefghijklmnopqrstuvwxyz123456" not in str(err)
+    bare = "gho_" + "Ab1" * 12  # a bare GitHub token, no Bearer prefix and not in the environment
+    assert bare not in str(rt.classify(RuntimeError(f"token {bare} was rejected")))
 
 
 # ------------------------------------------------------------------ tools (6A)
