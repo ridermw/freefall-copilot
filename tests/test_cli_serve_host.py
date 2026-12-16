@@ -1,4 +1,3 @@
-
 import pytest
 
 from freefall.cli import _host_is_loopback, build_parser
