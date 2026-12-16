@@ -634,6 +634,9 @@ class LiveAgent:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        # Taken before the first target lookup: an act denied while this draw
+        # waits for one drops the draw too.
+        denials = self.denials
         frame = self.s.ring.newest()
         ready: list[str] = []
         for line in lines[:12]:
@@ -651,7 +654,6 @@ class LiveAgent:
                 reason = p.reason if isinstance(p, Rejected) else "not a draw line"
                 return {"ok": False, "error": f"{line!r}: {reason}"}
             ready.append(p.raw)
-        denials = self.denials
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}

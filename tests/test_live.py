@@ -1097,6 +1097,49 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
     asyncio.run(run())
 
 
+def test_a_draw_still_finding_its_target_when_an_act_is_denied_is_dropped(monkeypatch):
+    from freefall.live.resolve import Found
+
+    async def run():
+        s, sent = live_confirm_session(monkeypatch)
+        await s.live_start()
+        try:
+            async with asyncio.timeout(5):
+                looking, release = asyncio.Event(), asyncio.Event()
+
+                async def find(desc, **kw):
+                    looking.set()
+                    await release.wait()
+                    return Found(10, 10, desc, "ax", 1.0)
+
+                monkeypatch.setattr(s.live.resolver, "find", find)
+                await s.live._on_event(
+                    LiveEvent("tool_call", call_id="a1", name="act", args={"lines": ['type "pay now"']})
+                )
+                ask = await next_of(sent, "confirm.request")
+                await s.live._on_event(
+                    LiveEvent("tool_call", call_id="d1", name="draw", args={"lines": ['circle @"Pay button" 20']})
+                )
+                await looking.wait()
+                await s.receive(
+                    json.dumps(dict(type="confirm.reply", data=dict(confirm_id=ask["confirm_id"], approved=False)))
+                )
+                while not s.live.backend.results:
+                    await asyncio.sleep(0.01)
+                release.set()
+                await asyncio.gather(*s.live.tasks, return_exceptions=True)
+                (denied, draw) = s.live.backend.results
+                assert denied[0] == "act" and "denied" in denied[1]["error"], denied
+                assert draw == ("draw", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
+                assert all(k != "computer.commands" for k, _ in list(sent._queue))
+                await s.stop()
+            assert not s.acted
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch):
     async def run():
         s, sent = live_confirm_session(monkeypatch)
