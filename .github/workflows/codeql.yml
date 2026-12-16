@@ -1,4 +1,4 @@
-# CodeQL on every pull request, every push to main and weekly, for every
+# CodeQL on every pull request into main, every push to main and weekly, for every
 # language here that CodeQL reads: Python, Rust, Swift and the workflows
 # themselves. Results go to code scanning. Required checks: codeql-python,
 # codeql-rust, codeql-swift, codeql-actions.
@@ -7,8 +7,9 @@ name: CodeQL
 on:
   push:
     branches: [main]
-  # Pull requests into main only: a stacked PR runs again once it is
-  # retargeted to main, so a run against another base is wasted.
+  # Pull requests into main only: a run against another base is wasted.
+  # Retargeting a stacked PR to main does not start a run by itself; push
+  # to the branch (usually the merge from main) or close and reopen it.
   pull_request:
     branches: [main]
   schedule:
