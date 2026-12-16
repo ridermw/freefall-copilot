@@ -312,6 +312,20 @@ Cursor (`.cursor/mcp.json`):
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
+GitHub Copilot CLI (writes `~/.copilot/mcp-config.json`):
+
+```bash
+copilot mcp add freefall -- freefall mcp
+```
+
+VS Code with GitHub Copilot (`.vscode/mcp.json`):
+
+```json
+{ "servers": { "freefall": { "type": "stdio", "command": "freefall", "args": ["mcp"] } } }
+```
+
+A Copilot agent driving Freefall this way is separate from Freefall planning with Copilot (`copilot:`): the agent sends tasks and command lines, and every line still goes through Freefall's safety gate and mode. Drive still needs the app's consent.
+
 Tools:
 
 | Tool | What it does |
