@@ -1,7 +1,9 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# macos, gitleaks, audit, workflows, leak-scan, dependency-review.
+# Every macOS check runs in the one `macos` job: GitHub caps concurrent macOS
+# jobs at 5 per account, so one runner per run lets five PRs test at once.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -62,7 +64,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
     steps:
@@ -72,7 +73,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Tests with coverage (floor on macOS)
+      - name: Tests with coverage (floor)
         if: runner.os != 'Windows'
         run: make ci-python
       # The Makefile uses .venv/bin; Windows runs the same install and tests.
@@ -91,7 +92,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
     defaults:
@@ -171,27 +171,14 @@ jobs:
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
 
-  swift:
-    name: swift
+  # Python with the coverage floor, Rust end to end, Swift, then a clean Mac
+  # the way a user starts: one command, then the doctor. The install runs last
+  # because it writes the app's settings, which is also why `make ci` never
+  # runs it on a dev machine.
+  macos:
+    name: macos
     runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain
-        run: |
-          sw_vers
-          swift --version
-      - name: swift build and swift test
-        run: make ci-swift
-
-  # A clean Mac, the way a user starts: one command, then the doctor. CI only:
-  # it writes the app's settings, so `make ci` never runs it on a dev machine.
-  install:
-    name: install
-    runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -199,6 +186,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+      - name: Toolchain
+        run: |
+          sw_vers
+          swift --version
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          rustup target add x86_64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
+      - name: Python tests with coverage (floor)
+        run: make ci-python
+      - name: Clippy (warnings are errors) and every client test, end to end with the real brain
+        run: make ci-rust
+      - name: swift build and swift test
+        run: make ci-swift
       - name: One-command install (brain and Freefall.app, debug build)
         run: scripts/install.sh --debug
       - name: Doctor runs
