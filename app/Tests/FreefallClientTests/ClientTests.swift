@@ -214,6 +214,21 @@ import Testing
         #expect(!poster.log.contains { $0.0.kind == .keyDown && $0.0.key == "q" })
     }
 
+    /// An unrelated key held first does not hide the chord: the Q still goes
+    /// out with control and cmd.
+    @Test func anUnrelatedHeldKeyDoesNotHideAChord() {
+        let (e, poster) = privateDrive(front: { 42 })
+        for key in ["x", "control", "cmd"] { #expect(e.execute(.hold(key: key), mapping: nil).ok) }
+        let out = e.execute(.press(keys: ["q"]), mapping: nil)
+        #expect(!out.ok && out.error == Executor.sessionChordRefused)
+        let held = e.execute(.hold(key: "q"), mapping: nil)
+        #expect(!held.ok && held.error == Executor.sessionChordRefused)
+        #expect(!poster.log.contains { $0.0.kind == .keyDown && $0.0.key == "q" })
+        #expect(Executor.refusedChord(["a", "cmd", "tab"], appOnly: true) == Executor.appOnlyChordRefused)
+        #expect(Executor.refusedChord(["a", "cmd", "tab"], appOnly: false) == nil)
+        #expect(Executor.refusedChord(["cmd", "q", "x"], appOnly: true) == nil)
+    }
+
     /// Text typed while cmd or control is held goes out with their flags, so
     /// `type "q"` after `hold control` and `hold cmd` would lock the Mac.
     @Test func textIsNotTypedWhileCmdOrControlIsHeld() {

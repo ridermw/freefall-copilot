@@ -182,13 +182,23 @@ public final class Executor {
             return base == "fn" || base == "globe" ? nil : base
         })
     }
+    static let chordModifiers: Set<String> = ["control", "cmd", "option", "shift"]
+    /// Each main key down goes out with every modifier held, whatever other
+    /// keys are down: `hold x`, `hold control`, `hold cmd`, `press q` still
+    /// posts control+cmd+q. So each main key is compared with the modifiers alone.
+    static func chords(_ keys: [String]) -> [Set<String>] {
+        let set = chordKeys(keys)
+        let mods = set.intersection(chordModifiers)
+        let mains = set.subtracting(chordModifiers)
+        return mains.isEmpty ? [mods] : mains.map { mods.union([$0]) }
+    }
     /// Why these keys down together are never sent, or nil.
     static func refusedChord(_ keys: [String], appOnly: Bool) -> String? {
-        let set = chordKeys(keys)
-        if sessionChords.contains(set) { return sessionChordRefused }
-        return appOnly && appOnlyChords.contains(set) ? appOnlyChordRefused : nil
+        let sets = chords(keys)
+        if sets.contains(where: sessionChords.contains) { return sessionChordRefused }
+        return appOnly && sets.contains(where: appOnlyChords.contains) ? appOnlyChordRefused : nil
     }
-    static func isSessionChord(_ keys: [String]) -> Bool { sessionChords.contains(chordKeys(keys)) }
+    static func isSessionChord(_ keys: [String]) -> Bool { chords(keys).contains(where: sessionChords.contains) }
     /// Keys go only to the shared app: Private Drive and Background.
     var keysStayInApp: Bool { mode == .background || (mode == .drive && targetApp != nil && restrictClicksToTarget) }
     /// cmd or control is down, so typed text would run shortcuts.
