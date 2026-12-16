@@ -1,4 +1,4 @@
-# The merge gate. Every pull request and every push to main runs the same
+# The merge gate. Every pull request into main and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
 # macos, gitleaks, audit, workflows, leak-scan, dependency-review.
@@ -10,7 +10,11 @@ name: CI
 on:
   push:
     branches: [main]
+  # Pull requests into main only: a run against another base is wasted.
+  # Retargeting a stacked PR to main does not start a run by itself; push
+  # to the branch (usually the merge from main) or close and reopen it.
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
