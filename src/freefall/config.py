@@ -456,8 +456,20 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Fork defaults (freefall-copilot): plan with the user's GitHub Copilot plan,
+# decide offline (Copilot decisions cost premium requests and are opt-in), and
+# keep the voice on this Mac. load_config() starts from these; a config file,
+# FREEFALL_* variables and command line options still override them. Config()
+# itself keeps upstream's defaults.
+FORK_DEFAULTS: dict[str, Any] = {
+    "provider": "copilot:",
+    "decider": "local",
+    "stt": "parakeet:v3",
+}
+
+
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
-    cfg = Config()
+    cfg = Config(**FORK_DEFAULTS)
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if path is None and not p.is_file():

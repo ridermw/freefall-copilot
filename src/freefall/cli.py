@@ -431,6 +431,7 @@ def doctor_fixes(
     elif not usable:
         fixes.append(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
+            "use your GitHub Copilot plan: install the Copilot CLI, run copilot login, then --provider copilot:; "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
             "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
             "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
@@ -590,6 +591,56 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def copilot_plan_check(cfg: Config, find=None, probe=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for "Use my GitHub Copilot plan". Starts the
+    locked-down Copilot runtime only when the CLI is found; reports the CLI
+    version and who is signed in (no token, never the CLI's own output)."""
+    from .providers import copilot_runtime as rt
+
+    selected = split_spec(cfg.provider)[0] in ("copilot", "github-copilot", "copilot-acp")
+    cli = (find or rt.find_copilot)(cfg)
+    if not cli:
+        if chatgpt_ownership_issue():
+            return "Copilot CLI lookup skipped (file ownership checks unavailable on this platform)", (
+                rt.OWNERSHIP_HINT if selected else None
+            )
+        return (
+            "GitHub Copilot CLI not found (lets Freefall use your Copilot plan, provider copilot:)",
+            rt.INSTALL_HINT if selected else None,
+        )
+    try:
+        version, login = (probe or _copilot_probe)(cfg, cli)
+    except rt.CopilotError as exc:
+        line = f"GitHub Copilot CLI at {cli}: {exc.kind} problem" + ("; selected" if selected else "")
+        return line, (str(exc) if selected else None)
+    who = f"signed in as {login}" if login else "signed in"
+    line = f"GitHub Copilot CLI {version} at {cli}, {who}" + (
+        "; selected" if selected else "; use it with --provider copilot:"
+    )
+    return line, None
+
+
+def chatgpt_ownership_issue() -> str | None:
+    from .providers import chatgpt
+
+    return chatgpt.ownership_issue()
+
+
+def _copilot_probe(cfg: Config, cli: str) -> tuple[str, str]:
+    """Start the shared runtime once (version range and sign-in checks run on
+    start), then stop it. Raises CopilotError with a kind and a hint."""
+    from .providers import copilot_runtime as rt
+
+    async def run() -> tuple[str, str]:
+        try:
+            runtime = await rt.acquire(cfg, path=cli)
+            return runtime.cli_version, runtime.login
+        finally:
+            await rt.close_all()
+
+    return asyncio.run(run())
+
+
 def agent_accounts_check(detect=None) -> list[str]:
     """`codex login status`, `claude auth status` and `agy login --status`, at
     once, each with a deadline; categories only, no credential file opened."""
@@ -671,6 +722,8 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    copilot_line, copilot_fix = copilot_plan_check(cfg)
+    print(f"GitHub Copilot plan: {copilot_line}")
     print("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
@@ -678,6 +731,8 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if ", signed in" in copilot_line:
+        up.add("copilot")  # the user's Copilot plan too
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
@@ -687,6 +742,8 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if copilot_fix:
+        fixes.append(copilot_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
