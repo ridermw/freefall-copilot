@@ -35,8 +35,9 @@ branch="sync/upstream-$(date -u +%Y-%m-%d)-$(git rev-parse --short "$up")"
 git switch --quiet -c "$branch" origin/main
 if ! git merge --no-ff --no-edit -m "Merge upstream walidboulanouar/freefall main ($(git rev-parse --short "$up"))" "$up"; then
   say ""
-  say "Merge conflicts on $branch. Resolve them (CONTRIBUTING.md, \"Fork: syncing upstream\"),"
-  say "commit, then run: python3 scripts/fork_identity.py && make ci, push and open the PR."
+  say "Merge conflicts on $branch. Resolve them (CONTRIBUTING.md, \"Fork: syncing upstream\") and commit, then:"
+  say "  python3 scripts/fork_identity.py && git commit -am 'Fork identity after the upstream merge' (if it changed files)"
+  say "  python3 scripts/fork_identity.py --check && make ci, then push and open the PR."
   exit 1
 fi
 python3 scripts/fork_identity.py

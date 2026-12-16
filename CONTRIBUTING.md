@@ -102,8 +102,11 @@ merges stay small. Public `main` is never rebased or force-pushed.
   opens a PR. You push it, so CI and the Copilot review run.
 - Merge sync PRs with a **merge commit**, never squash or rebase.
 
-When the merge stops on a conflict, resolve it on the sync branch, commit,
-run `python3 scripts/fork_identity.py && make ci`, push and open the PR. Where
+When the merge stops on a conflict, resolve it on the sync branch and commit.
+Then run `python3 scripts/fork_identity.py`, commit whatever it changed
+(`git commit -am "Fork identity after the upstream merge"`), check with
+`python3 scripts/fork_identity.py --check && make ci`, push and open the PR,
+so the pushed commit has the fork links, not only your working tree. Where
 the fork touches upstream files:
 
 | Upstream file | Fork change | On conflict |
