@@ -27,7 +27,21 @@ RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"github\.com/walidboulanouar/freefall" + _END), "github.com/ridermw/freefall-copilot"),
     (re.compile(r"(['\"])walidboulanouar/freefall\1"), r"\1ridermw/freefall-copilot\1"),
     (re.compile(r"^(\*\s+)@walidboulanouar$"), r"\1@ridermw"),
+    # Upstream's own domain for three pages; the fork serves them from Pages.
+    (
+        re.compile(r"https://freefall\.run/vs/opensky" + _END),
+        "https://ridermw.github.io/freefall-copilot/freefall-vs-opensky/",
+    ),
+    (
+        re.compile(r"https://freefall\.run/vs/openai-skydive" + _END),
+        "https://ridermw.github.io/freefall-copilot/freefall-vs-openai-skydive/",
+    ),
+    (
+        re.compile(r"https://freefall\.run/alternatives/openai-skydive" + _END),
+        "https://ridermw.github.io/freefall-copilot/best-openai-skydive-alternatives/",
+    ),
 ]
+UPSTREAM_MARKS = re.compile(r"walidboulanouar|freefall\.run")
 # Whole-text rules, after RULES. They only match fork links, never a KEEP line.
 # The clone lands in freefall-copilot/, so `cd` there (same line or the next).
 TEXT_RULES: list[tuple[re.Pattern[str], str]] = [
@@ -69,8 +83,8 @@ def rewrite(text: str) -> str:
 
 
 def leftovers(text: str) -> list[int]:
-    """1-based line numbers that still name upstream outside a KEEP line."""
-    return [n for n, line in enumerate(text.splitlines(), 1) if "walidboulanouar" in line and KEEP not in line]
+    """1-based line numbers that still name upstream (repo, Pages or freefall.run) outside a KEEP line."""
+    return [n for n, line in enumerate(text.splitlines(), 1) if UPSTREAM_MARKS.search(line) and KEEP not in line]
 
 
 def main(argv: list[str]) -> int:

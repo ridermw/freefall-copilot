@@ -23,7 +23,9 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 ## About this fork
 
 **freefall-copilot** is an unofficial fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar. <!-- keep-upstream -->
-It plans with your **GitHub Copilot** plan through the GitHub Copilot SDK: sign in once with `copilot login` and no API key is needed. Your voice is turned into text on your Mac.
+The goal: plan with your **GitHub Copilot** plan through the GitHub Copilot SDK, so one `copilot login` replaces API keys, with your voice turned into text on your Mac by default.
+
+> **Status: in progress.** The Copilot planner, decider and onboarding are not in this build yet; until they land, this fork works exactly like upstream Freefall (same providers, keys and speech defaults). The plan and its progress live in this repository's pull requests and [TODOS.md](TODOS.md).
 
 - Not affiliated with, or endorsed by, GitHub or the Freefall author. "GitHub" and "Copilot" are trademarks of GitHub, Inc.
 - Copilot model use counts against your Copilot plan, including premium-request multipliers.

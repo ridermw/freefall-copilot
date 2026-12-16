@@ -60,6 +60,20 @@ def test_rewrite_moves_links_and_is_idempotent():
     assert fi.rewrite(once) == once
 
 
+def test_upstream_domain_pages_move_to_fork_pages():
+    text = (
+        '<link rel="canonical" href="https://freefall.run/vs/opensky">\n'
+        '"url": "https://freefall.run/vs/openai-skydive",\n'
+        '<meta property="og:url" content="https://freefall.run/alternatives/openai-skydive">\n'
+    )
+    out = fi.rewrite(text)
+    assert "freefall.run" not in out
+    assert "https://ridermw.github.io/freefall-copilot/freefall-vs-opensky/" in out
+    assert "https://ridermw.github.io/freefall-copilot/freefall-vs-openai-skydive/" in out
+    assert "https://ridermw.github.io/freefall-copilot/best-openai-skydive-alternatives/" in out
+    assert fi.leftovers("see https://freefall.run/blog\n") == [1]
+
+
 def test_keep_lines_and_other_repos_are_left_alone():
     keep = f"Fork of [Freefall](https://github.com/walidboulanouar/freefall). {fi.KEEP}\n"
     other = "https://github.com/walidboulanouar/freefall-extras and https://github.com/someone/freefall\n"
