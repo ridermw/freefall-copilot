@@ -9,11 +9,12 @@ Copilot consumer (planner, decider, grounder, Live).
                  |        private home data_dir/copilot-home/<pid> (locked)
                  |        -> version range (2A) -> stored sign-in only (3A)
                  v
-           new_session(): mode=empty, system_message=replace, only the
-                 Freefall tools (skip_permission), every other permission
-                 denied, no repo/host hooks, no memory, no infinite
-                 sessions -> self-check (17A): exactly those tools, no
-                 skills, no MCP servers, or the session is refused
+           new_session(): system_message=replace, only the Freefall tools
+                 (skip_permission), every other permission denied, no
+                 skills, custom instructions, MCP servers, extensions,
+                 repo/host hooks, memory, infinite sessions or git ->
+                 self-check (17A): exactly those tools, no skills, no MCP
+                 servers, or the session is refused
                  |
            close_all() at shutdown (and atexit) -> stops the CLI, removes the home
            a session that cannot be deleted -> the runtime is retired and its
@@ -69,6 +70,9 @@ _CHILD_ENV = {
     "COPILOT_AUTO_UPDATE": "false",
     "COPILOT_TELEMETRY_DISABLED": "true",
 }
+# A session end (disconnect + delete) or a CLI stop that takes longer than this
+# is abandoned: the runtime is stopped hard and its home removed.
+END_TIMEOUT_S = 5.0
 # Saved account list (host, kind, login) copied into the private home so the
 # CLI can find the user's sign-in. Credentials stay in the system keychain.
 _SEED_KEYS = ("loggedInUsers", "lastLoggedInUser")
@@ -373,7 +377,11 @@ def _default_client_factory(path: str, env: dict[str, str], home: str) -> Any:
     from copilot import CopilotClient, RuntimeConnection
 
     conn = RuntimeConnection.for_spawned_stdio(path=path, env=env, working_directory=home, base_directory=home)
-    return CopilotClient(mode="empty", runtime=conn, github={"use_logged_in_user": True})
+    # Not mode="empty": SDK 2.0.14 then sets COPILOT_DISABLE_KEYTAR=1, which
+    # hides the user's `copilot login` from the CLI. "coding-agent" keeps the
+    # keychain; every feature it would turn on is turned off per session in
+    # new_session() and proved off by self_check() before anything is sent.
+    return CopilotClient(mode="coding-agent", runtime=conn, github={"use_logged_in_user": True})
 
 
 @dataclass
@@ -419,6 +427,12 @@ class CopilotRuntime:
                 "enable_host_hooks": False,
             },
             "state": {"infinite_sessions": {"enabled": False}, "memory": {"enabled": False}},
+            "skills": {"enabled": False},
+            "instructions": {"skip_custom_instructions": True},
+            "mcp": {"servers": {}, "enable_apps": False},
+            "extensions": {"enabled": False},
+            "github": {"telemetry_enabled": False},
+            "git": {"enable_host_git_operations": False, "coauthor_enabled": False},
             "events": {"streaming": streaming},
         }
         if model and model != "auto":
@@ -443,12 +457,13 @@ class CopilotRuntime:
         record) removed; the next request starts a fresh one."""
         sid = getattr(session, "session_id", "")
         try:
-            await session.disconnect()
-        except Exception:
-            pass
-        try:
-            await self.client.delete_session(sid)
-        except Exception:
+            async with asyncio.timeout(END_TIMEOUT_S):
+                try:
+                    await session.disconnect()
+                except Exception:
+                    pass
+                await self.client.delete_session(sid)
+        except Exception:  # failed or stalled: never hold up Stop or the next request
             await self.close()
         self.sessions.discard(sid)
 
@@ -457,7 +472,8 @@ class CopilotRuntime:
             return
         self.closed = True
         try:
-            await self.client.stop()
+            async with asyncio.timeout(END_TIMEOUT_S):
+                await self.client.stop()
         except Exception:
             try:
                 await self.client.force_stop()

@@ -176,6 +176,10 @@ def test_a_turn_streams_lines_from_a_locked_down_session_and_deletes_it(tmp_path
         assert s.opts["tools"] == {"definitions": [], "available_tools": []}
         assert s.opts["state"] == {"infinite_sessions": {"enabled": False}, "memory": {"enabled": False}}
         assert s.opts["hooks"]["enable_repository_hooks"] is False and s.opts["hooks"]["enable_host_hooks"] is False
+        assert s.opts["skills"] == {"enabled": False} and s.opts["extensions"] == {"enabled": False}
+        assert s.opts["instructions"] == {"skip_custom_instructions": True}
+        assert s.opts["mcp"] == {"servers": {}, "enable_apps": False} and s.opts["github"]["telemetry_enabled"] is False
+        assert s.opts["git"] == {"enable_host_git_operations": False, "coauthor_enabled": False}
         assert s.opts["model"] == "gpt-5.6-luna" and s.opts["events"] == {"streaming": True}
         text, att = s.sent[0]
         assert text == "Task: open a new Safari tab"
@@ -357,6 +361,39 @@ def test_consumers_share_one_runtime_until_close_all(tmp_path, made):
     asyncio.run(run())
 
 
+def test_a_stalled_session_end_stops_the_runtime_instead_of_blocking(tmp_path, made, monkeypatch):
+    monkeypatch.setattr(rt, "END_TIMEOUT_S", 0.05)
+
+    async def run():
+        p = provider(tmp_path, made())
+        await p.warm()
+        c = made.clients[0]
+        forced = []
+
+        async def stall(*a):
+            await asyncio.sleep(3600)
+
+        async def force_stop():
+            forced.append(True)
+
+        c.delete_session = stall
+        c.stop = stall
+        c.force_stop = force_stop
+        async with asyncio.timeout(2):  # the turn and its teardown finish promptly
+            assert "press" in "".join(await collect(p))
+        assert forced and not Path(c.home).exists()
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_the_real_client_keeps_the_keychain_for_copilot_login(tmp_path):
+    """SDK mode "empty" sets COPILOT_DISABLE_KEYTAR=1 and hides `copilot login`."""
+    pytest.importorskip("copilot")
+    client = rt._default_client_factory("/opt/copilot", {"PATH": "/usr/bin"}, str(tmp_path))
+    assert client._options.mode == "coding-agent"
+
+
 def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
     async def run():
         cfg = Config(data_dir=str(tmp_path / "data"))
@@ -473,6 +510,8 @@ def test_a_secret_cut_by_the_length_limit_is_still_redacted(monkeypatch):
 def test_a_token_in_an_sdk_error_never_reaches_the_message():
     err = rt.classify(RuntimeError("auth failed for Bearer abcdefghijklmnopqrstuvwxyz123456"))
     assert "abcdefghijklmnopqrstuvwxyz123456" not in str(err)
+    bare = "gho_" + "Ab1" * 12  # a bare GitHub token, no Bearer prefix and not in the environment
+    assert bare not in str(rt.classify(RuntimeError(f"token {bare} was rejected")))
 
 
 # ------------------------------------------------------------------ tools (6A)
