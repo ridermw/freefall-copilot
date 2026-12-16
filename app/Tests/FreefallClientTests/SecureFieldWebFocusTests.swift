@@ -159,6 +159,20 @@ import FreefallCore
         #expect(!t.log.contains("caret 2"))
     }
 
+    @Test func aRoleReadThatFailsOnceIsUnknownNotAPlainField() {
+        let t = page()
+        t.focused[2] = .value(10)
+        t.field(10, secure: true)
+        var ops = t.ops
+        var reads = 0
+        let role = ops.role
+        ops.role = { e in
+            reads += 1
+            return reads == 1 ? .failed(.cannotComplete) : role(e)
+        }
+        #expect(SecureFieldMask.focusedField(.app(42), ops) == .unknown)
+    }
+
     @Test func aPageThatAnswersButNeverSaysWhereIsReportedWithItsIdentity() {
         for (focus, caret) in [(Read<Int>.absent, Read<Int>.absent), (.value(2), .absent), (.absent, .value(2))] {
             let t = page()

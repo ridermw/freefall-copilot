@@ -344,7 +344,14 @@ public final class SecureFieldMask: @unchecked Sendable {
             }
             return e
         }
-        guard case .value(let top) = focus, case .value("AXWebArea") = ax.role(top) else { return .element(focus) }
+        guard case .value(let top) = focus else { return .element(focus) }
+        switch ax.role(top) {
+        case .value("AXWebArea"): break
+        // A failed read cannot tell a page from a field; classify's own read
+        // of the role could then succeed as AXWebArea and pass as no field.
+        case .failed(let e): return .failed(e)
+        default: return .element(focus)
+        }
         do {
             var area = top
             for _ in 0..<4 {  // nested frames
