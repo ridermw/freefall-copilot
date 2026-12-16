@@ -299,8 +299,12 @@ class PrivateHome:
                     continue
             fd = _try_lock(path / ".lock")
         home = cls(path, fd)
-        seed_home(path, user_home)
         _HOMES.add(home)
+        try:
+            seed_home(path, user_home)
+        except BaseException:
+            home.remove()
+            raise
         return home
 
     def remove(self) -> None:
@@ -580,7 +584,13 @@ async def _start(
     # resolve a relative COPILOT_HOME beneath it, away from the seeded home.
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
     home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
-    client = factory(path, runtime_env(path, str(home.path)), str(home.path))
+    try:
+        client = factory(path, runtime_env(path, str(home.path)), str(home.path))
+    except BaseException as exc:  # SDK import or client set-up failed: leave no home or lock behind
+        home.remove()
+        if isinstance(exc, Exception):
+            raise classify(exc) from exc
+        raise
     rt = CopilotRuntime(path=path, home=home, client=client, loop=loop)
     try:
         try:

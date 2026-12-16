@@ -471,6 +471,29 @@ def test_a_relative_data_dir_still_gives_an_absolute_home(tmp_path, made, monkey
     asyncio.run(run())
 
 
+def test_a_failed_client_setup_leaves_no_home_or_lock(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "copilot-home"
+
+    def broken(path, env, home):
+        raise ImportError("No module named 'copilot'")
+
+    async def run():
+        for _ in range(2):
+            with pytest.raises(rt.CopilotError):
+                await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=broken, path="/opt/copilot")
+
+    asyncio.run(run())
+    assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
+
+    def bad_seed(path, user_home=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rt, "seed_home", bad_seed)
+    with pytest.raises(OSError):
+        rt.PrivateHome.create(root, user_home=tmp_path / "x")
+    assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
+
+
 def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
     async def run():
         runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
