@@ -57,7 +57,14 @@ class CopilotProvider:
 
     supports_images = True
     supports_audio_in = False
-    coordinate_space = "pixels"
+
+    @property
+    def coordinate_space(self) -> str:
+        """Copilot serves many vendors' models: Gemini points on a 0-1000 grid,
+        the others in screenshot pixels (auto routing: pixels)."""
+        from ..commands import model_space
+
+        return model_space(self.model)
 
     def __init__(
         self,

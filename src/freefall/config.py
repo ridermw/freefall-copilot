@@ -465,6 +465,9 @@ FORK_DEFAULTS: dict[str, Any] = {
     "provider": "copilot:",
     "decider": "local",
     "stt": "parakeet:v3",
+    # Grounding (Live mode, element lookups) through Copilot too: the fastest
+    # vision model in the SDK spike; it points in screenshot pixels.
+    "grounder": "copilot:claude-haiku-5.5",
 }
 
 
