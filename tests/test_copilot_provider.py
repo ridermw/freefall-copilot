@@ -335,7 +335,9 @@ def test_consumers_share_one_runtime_and_the_last_release_stops_it(tmp_path, mad
         b = await rt.acquire(cfg, client_factory=factory, path="/opt/copilot")
         assert a is b and a.refs == 2 and len(made.clients) == 1
         home = Path(a.home.path)
-        assert home.parent == tmp_path / "data" / "copilot-home" and oct(home.stat().st_mode & 0o777) == "0o700"
+        assert home.parent == tmp_path / "data" / "copilot-home"
+        if os.name != "nt":  # Windows has no POSIX mode bits
+            assert oct(home.stat().st_mode & 0o777) == "0o700"
         await rt.release(a)
         assert not made.clients[0].stopped and home.exists()
         await rt.release(b)
@@ -486,7 +488,7 @@ def test_no_trusted_cli_means_an_install_hint(tmp_path, no_real_install, monkeyp
         p = copilot.CopilotProvider("", config=Config(data_dir=str(tmp_path)))
         with pytest.raises(rt.CopilotError) as e:
             await collect(p)
-        assert e.value.kind == "install" and "copilot login" in str(e.value)
+        assert e.value.kind == "install" and "trusted GitHub Copilot CLI" in str(e.value)
 
     asyncio.run(run())
 

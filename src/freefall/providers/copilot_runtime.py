@@ -54,6 +54,10 @@ INSTALL_HINT = (
     "run `copilot login`, or set copilot_bin / FREEFALL_COPILOT_BIN to its absolute path."
 )
 UPDATE_HINT = "Update GitHub Copilot CLI to {need} or later (`copilot update`), then try again."
+OWNERSHIP_HINT = (
+    "Freefall could not find a trusted GitHub Copilot CLI because file ownership checks are unavailable "
+    "on this platform. Choose another provider."
+)
 
 # Copilot-owned telemetry off for the child process; never set by the user's env.
 _CHILD_ENV = {
@@ -199,12 +203,18 @@ def seed_home(home: Path, user_home: Path | None = None) -> bool:
 
 
 def _try_lock(path: Path) -> int | None:
-    """An exclusive lock on `path`, or None if another process holds it."""
-    import fcntl
-
+    """An exclusive lock on `path`, or None if another holder has it (another
+    process, or another open of it in this one)."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
@@ -222,11 +232,9 @@ def sweep_homes(root: Path) -> int:
         fd = _try_lock(home / ".lock")
         if fd is None:
             continue  # a running brain owns it
-        try:
-            shutil.rmtree(home, ignore_errors=True)
-            removed += 1
-        finally:
-            os.close(fd)
+        os.close(fd)  # before removing: Windows cannot delete a locked file
+        shutil.rmtree(home, ignore_errors=True)
+        removed += 1
     return removed
 
 
@@ -253,13 +261,13 @@ class PrivateHome:
 
     def remove(self) -> None:
         _HOMES.discard(self)
-        shutil.rmtree(self.path, ignore_errors=True)
         if self.fd is not None:
             try:
-                os.close(self.fd)
+                os.close(self.fd)  # first: Windows cannot delete a locked file
             except OSError:
                 pass
             self.fd = None
+        shutil.rmtree(self.path, ignore_errors=True)
 
     def __hash__(self) -> int:
         return hash(self.path)
@@ -455,7 +463,7 @@ async def acquire(
     loop = asyncio.get_running_loop()
     path = path or await asyncio.to_thread(find_copilot, config)
     if not path:
-        raise CopilotError("install", ownership_issue() or INSTALL_HINT)
+        raise CopilotError("install", OWNERSHIP_HINT if ownership_issue() else INSTALL_HINT)
     key = (id(loop), path)
     if key not in _LOCKS or _LOCKS[key][0] is not loop:
         _LOCKS[key] = (loop, asyncio.Lock())
