@@ -3,7 +3,7 @@ Copilot consumer (planner, decider, grounder, Live).
 
     copilot:  copilot decider  grounder  copilot-live:
           \\        |             |        /
-           CopilotRuntime.acquire()  (refcount, one per loop)
+           acquire()  (one shared runtime per event loop and CLI path)
                  |
                  | start: find_copilot() -> trusted path, trimmed env,
                  |        private home data_dir/copilot-home/<pid> (locked)
@@ -15,11 +15,14 @@ Copilot consumer (planner, decider, grounder, Live).
                  sessions -> self-check (17A): exactly those tools, no
                  skills, no MCP servers, or the session is refused
                  |
-           release() -> last one stops the CLI and removes the home
+           close_all() at shutdown (and atexit) -> stops the CLI, removes the home
+           a session that cannot be deleted -> the runtime is retired and its
+                 home removed, so no screenshot outlives the turn
 
-Homes left by a brain that crashed are removed at the next start: every home
-holds a lock file locked for the life of its brain, and the sweep removes any
-home whose lock nobody holds (a reused PID cannot keep a stale home alive).
+Every runtime has its own home, <pid>-<tag>-<random>, locked for its life.
+Homes left by a brain that crashed are removed at the next start: the sweep
+removes any home whose lock nobody holds (a reused PID cannot keep a stale
+home alive, and a live runtime's home is never touched).
 
 Every SDK failure becomes a `CopilotError` with a `kind` and a hint (8A).
 The SDK is imported lazily, so a missing or broken SDK only breaks Copilot.
@@ -32,6 +35,7 @@ import atexit
 import json
 import os
 import re
+import secrets
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +58,10 @@ INSTALL_HINT = (
     "run `copilot login`, or set copilot_bin / FREEFALL_COPILOT_BIN to its absolute path."
 )
 UPDATE_HINT = "Update GitHub Copilot CLI to {need} or later (`copilot update`), then try again."
+OWNERSHIP_HINT = (
+    "Freefall could not find a trusted GitHub Copilot CLI because file ownership checks are unavailable "
+    "on this platform. Choose another provider."
+)
 
 # Copilot-owned telemetry off for the child process; never set by the user's env.
 _CHILD_ENV = {
@@ -98,15 +106,19 @@ _HINTS = {
 
 
 def classify(exc: BaseException | str) -> CopilotError:
-    """Map any SDK failure to a CopilotError (redacted by ProviderError)."""
+    """Map any SDK failure to a CopilotError. The message is redacted in full
+    before it is cut, so a cut can never leave part of a secret behind."""
+    from ..redact import redact_provider_text
+
     if isinstance(exc, CopilotError):
         return exc
     code = str(getattr(exc, "error_code", "") or getattr(exc, "code", "") or "")
     text = f"{code} {exc}" if code else str(exc)
+    shown = redact_provider_text(str(exc))[:200] or type(exc).__name__
     for kind, pattern in _KINDS:
         if pattern.search(text):
-            return CopilotError(kind, f"GitHub Copilot: {str(exc)[:200]}", _HINTS[kind])
-    return CopilotError("transport", f"GitHub Copilot: {str(exc)[:200] or type(exc).__name__}", "")
+            return CopilotError(kind, f"GitHub Copilot: {shown}", _HINTS[kind])
+    return CopilotError("transport", f"GitHub Copilot: {shown}", "")
 
 
 # ------------------------------------------------------------------ finding the CLI
@@ -199,12 +211,18 @@ def seed_home(home: Path, user_home: Path | None = None) -> bool:
 
 
 def _try_lock(path: Path) -> int | None:
-    """An exclusive lock on `path`, or None if another process holds it."""
-    import fcntl
-
+    """An exclusive lock on `path`, or None if another holder has it (another
+    process, or another open of it in this one)."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
@@ -222,11 +240,9 @@ def sweep_homes(root: Path) -> int:
         fd = _try_lock(home / ".lock")
         if fd is None:
             continue  # a running brain owns it
-        try:
-            shutil.rmtree(home, ignore_errors=True)
-            removed += 1
-        finally:
-            os.close(fd)
+        os.close(fd)  # before removing: Windows cannot delete a locked file
+        shutil.rmtree(home, ignore_errors=True)
+        removed += 1
     return removed
 
 
@@ -238,15 +254,19 @@ class PrivateHome:
     fd: int | None = None
 
     @classmethod
-    def create(cls, root: Path, user_home: Path | None = None, suffix: str = "") -> PrivateHome:
-        """`suffix` keeps two homes of one brain apart (the SDK runtime and
-        the copilot-acp: fallback): <pid> and <pid>-acp."""
+    def create(cls, root: Path, user_home: Path | None = None, tag: str = "sdk") -> PrivateHome:
+        """A new home of its own, <pid>-<tag>-<random>: two runtimes (another
+        CLI path or event loop, the ACP fallback, a replacement starting while
+        the old one stops) never share or replace one."""
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         sweep_homes(root)
-        path = root / f"{os.getpid()}{suffix}"
-        if path.exists():
-            shutil.rmtree(path, ignore_errors=True)
-        path.mkdir(mode=0o700)
+        while True:
+            path = root / f"{os.getpid()}-{tag}-{secrets.token_hex(4)}"
+            try:
+                path.mkdir(mode=0o700)
+                break
+            except FileExistsError:
+                continue
         fd = _try_lock(path / ".lock")
         home = cls(path, fd)
         seed_home(path, user_home)
@@ -255,13 +275,13 @@ class PrivateHome:
 
     def remove(self) -> None:
         _HOMES.discard(self)
-        shutil.rmtree(self.path, ignore_errors=True)
         if self.fd is not None:
             try:
-                os.close(self.fd)
+                os.close(self.fd)  # first: Windows cannot delete a locked file
             except OSError:
                 pass
             self.fd = None
+        shutil.rmtree(self.path, ignore_errors=True)
 
     def __hash__(self) -> int:
         return hash(self.path)
@@ -317,11 +337,13 @@ def _deny_all(request: Any, invocation: Any) -> Any:
 
 
 def _names(result: Any, attr: str) -> list[str]:
-    items = getattr(result, attr, None)
-    if items is None and isinstance(result, dict):
-        items = result.get(attr)
+    """Names in result.<attr>. A missing or null list raises: an answer the
+    self-check cannot read must fail closed, never count as empty."""
+    items = result.get(attr) if isinstance(result, dict) else getattr(result, attr, None)
+    if not isinstance(items, (list, tuple)):
+        raise ValueError(f"no {attr} list in the answer")
     out = []
-    for x in items or []:
+    for x in items:
         name = getattr(x, "name", None) or (x.get("name") if isinstance(x, dict) else None)
         out.append(str(name or x))
     return out
@@ -364,7 +386,6 @@ class CopilotRuntime:
     loop: asyncio.AbstractEventLoop
     login: str = ""
     cli_version: str = ""
-    refs: int = 0
     closed: bool = False
     sessions: set[str] = field(default_factory=set)
 
@@ -417,7 +438,9 @@ class CopilotRuntime:
         return session
 
     async def end_session(self, session: Any) -> None:
-        """Disconnect and delete the session record (it holds screenshots)."""
+        """Disconnect and delete the session record (it holds screenshots).
+        If it cannot be deleted, the runtime is retired and its home (with the
+        record) removed; the next request starts a fresh one."""
         sid = getattr(session, "session_id", "")
         try:
             await session.disconnect()
@@ -426,7 +449,7 @@ class CopilotRuntime:
         try:
             await self.client.delete_session(sid)
         except Exception:
-            pass
+            await self.close()
         self.sessions.discard(sid)
 
     async def close(self) -> None:
@@ -453,11 +476,12 @@ async def acquire(
     client_factory: Callable[[str, dict[str, str], str], Any] | None = None,
     path: str | None = None,
 ) -> CopilotRuntime:
-    """The running runtime for this event loop (refcount + 1), started if needed."""
+    """The shared runtime for this event loop and CLI path, started if needed.
+    It lives until close_all() or exit; a closed one is replaced."""
     loop = asyncio.get_running_loop()
     path = path or await asyncio.to_thread(find_copilot, config)
     if not path:
-        raise CopilotError("install", ownership_issue() or INSTALL_HINT)
+        raise CopilotError("install", OWNERSHIP_HINT if ownership_issue() else INSTALL_HINT)
     key = (id(loop), path)
     if key not in _LOCKS or _LOCKS[key][0] is not loop:
         _LOCKS[key] = (loop, asyncio.Lock())
@@ -466,18 +490,18 @@ async def acquire(
         if rt is None or rt.closed or rt.loop is not loop:
             rt = await _start(config, path, loop, client_factory or _default_client_factory)
             _RUNTIMES[key] = rt
-        rt.refs += 1
         return rt
 
 
-async def release(rt: CopilotRuntime) -> None:
-    """Refcount - 1; the last release stops the CLI and removes the home."""
-    rt.refs = max(0, rt.refs - 1)
-    if rt.refs == 0:
-        for key, value in list(_RUNTIMES.items()):
-            if value is rt:
-                del _RUNTIMES[key]
-        await rt.close()
+async def close_all() -> None:
+    """Stop this loop's Copilot runtimes and remove their homes (shutdown,
+    tests). Runtimes of another loop cannot be stopped from here: their homes
+    go at exit, and the CLI ends when this process does."""
+    loop = asyncio.get_running_loop()
+    for key, runtime in list(_RUNTIMES.items()):
+        if runtime.loop is loop:
+            _RUNTIMES.pop(key, None)
+            await runtime.close()
 
 
 async def _start(

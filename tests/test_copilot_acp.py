@@ -81,7 +81,7 @@ def test_copilot_acp_runs_the_cli_locked_down_with_its_own_private_home(cli, mon
     assert {"COPILOT_HOME", "COPILOT_SKIP_CLI_DOWNLOAD", "COPILOT_TELEMETRY_DISABLED"} <= set(start["env"])
     assert "GH_TOKEN" not in start["env"]
     home = p._home.path
-    assert home.parent == cli.data / "copilot-home" and home.name.endswith("-acp")
+    assert home.parent == cli.data / "copilot-home" and home.name.startswith(f"{rt.os.getpid()}-acp-")
     p._home.remove()
     assert not home.exists()
 
@@ -112,7 +112,7 @@ def test_a_broken_sdk_falls_back_to_acp_once_and_says_so(cli, capsys):
     assert p.name == "copilot:auto (via ACP)" and "SDK is not available" in p.fallback_reason
     assert "using the Copilot CLI's ACP mode" in capsys.readouterr().err
     assert run(collect(p)) == LINES  # stays on ACP; the SDK is not retried mid-session
-    assert not list((cli.data / "copilot-home").glob(f"{rt.os.getpid()}"))  # the SDK home was not left behind
+    assert not list((cli.data / "copilot-home").glob(f"{rt.os.getpid()}-sdk-*"))  # the SDK home was not left behind
 
 
 def test_fallback_off_reports_the_sdk_failure(cli):
@@ -156,7 +156,7 @@ def test_a_failure_after_a_good_start_is_reported_not_rerouted(cli):
         with pytest.raises(rt.CopilotError) as e:
             await collect(p)
         assert e.value.kind == "sdk" and p._acp is None and not cli.entries()
-        await p.close()
+        await rt.close_all()
 
     run(go())
 

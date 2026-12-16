@@ -94,8 +94,8 @@ class CopilotProvider:
         self._started = False
 
     async def _runtime(self) -> rt.CopilotRuntime:
-        """This provider's reference to the shared runtime, held until close():
-        the CLI keeps running between turns instead of starting every turn."""
+        """The shared runtime: the CLI keeps running between turns (and for
+        every Copilot consumer) instead of starting every turn."""
         loop = asyncio.get_running_loop()
         if self._rt is None or self._rt.closed or self._rt.loop is not loop:
             self._rt = await rt.acquire(self.config, client_factory=self._factory, path=self._path)
@@ -131,9 +131,8 @@ class CopilotProvider:
             await self._acp.warm()
 
     async def close(self) -> None:
-        if self._rt is not None:
-            held, self._rt = self._rt, None
-            await rt.release(held)
+        """Forget the runtime; the CLI itself stops at rt.close_all() or exit."""
+        self._rt = None
 
     async def stream(
         self,
@@ -205,6 +204,7 @@ class CopilotProvider:
                     finished = True
                     break
         except TimeoutError as exc:
+            dead = True  # a CLI that went quiet without an error is restarted too
             raise rt.CopilotError(
                 "transport", f"the Copilot turn took longer than {self.turn_timeout_s:.0f} s"
             ) from exc

@@ -10,7 +10,7 @@ built-in preset for the user's own `copilot` CLI:
 
 - Same trusted-binary lookup as `copilot:` (`copilot_bin` / FREEFALL_COPILOT_BIN,
   never from ./freefall.toml), same trimmed environment, no runtime download,
-  no telemetry, and its own private home `data_dir/copilot-home/<pid>-acp`
+  no telemetry, and its own private home `data_dir/copilot-home/<pid>-acp-<random>`
   (locked, swept when its brain is gone, removed at exit).
 - The model sees no tools (`--available-tools` with none listed), shell and
   writes are denied, no custom instructions or built-in MCP servers load.
@@ -68,7 +68,7 @@ class CopilotAcpProvider(acp.AcpProvider):
 
     def _transport(self, argv: list[str], cwd: str | None) -> chatgpt.Transport:
         if self._home is None or not self._home.path.exists():
-            self._home = rt.PrivateHome.create(self._data_dir / "copilot-home", suffix="-acp")
+            self._home = rt.PrivateHome.create(self._data_dir / "copilot-home", tag="acp")
         env = rt.runtime_env(argv[0], str(self._home.path))
         return chatgpt.ProcessTransport(argv, cwd, env=env, label=LABEL)
 
