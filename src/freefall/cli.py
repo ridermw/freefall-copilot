@@ -613,6 +613,11 @@ def copilot_plan_check(cfg: Config, find=None, probe=None) -> tuple[str, str | N
     except rt.CopilotError as exc:
         line = f"GitHub Copilot CLI at {cli}: {exc.kind} problem" + ("; selected" if selected else "")
         return line, (str(exc) if selected else None)
+    except Exception as exc:  # a file or process error must not stop the other checks
+        why = type(exc).__name__  # never the message: it can hold paths
+        line = f"GitHub Copilot CLI at {cli}: could not start ({why})" + ("; selected" if selected else "")
+        fix = f"The GitHub Copilot CLI could not start ({why}). Check that Freefall's data folder is writable, then run freefall doctor again."
+        return line, (fix if selected else None)
     who = f"signed in as {login}" if login else "signed in"
     line = f"GitHub Copilot CLI {version} at {cli}, {who}" + (
         "; selected" if selected else "; use it with --provider copilot:"
