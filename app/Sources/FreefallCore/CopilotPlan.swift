@@ -73,21 +73,30 @@ public enum CopilotPlan {
     }
 
     /// A TOML string value: `#` inside quotes is part of it, after them a comment.
-    /// Basic ("...") strings take \\ and \" escapes; literal ('...') strings none.
+    /// Basic ("...") strings decode TOML's escapes as tomllib does; literal
+    /// ('...') strings take none. Nil for what load_config would reject.
     static func tomlValue(_ rest: String) -> String? {
         guard let quote = rest.first, quote == "\"" || quote == "'" else {
             return rest.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
                 .map { $0.trimmingCharacters(in: .whitespaces) }
         }
+        let simple: [Character: Character] = ["b": "\u{08}", "t": "\t", "n": "\n", "f": "\u{0C}", "r": "\r",
+                                              "e": "\u{1B}", "\"": "\"", "\\": "\\"]
         var out = ""
-        var escaped = false
-        for ch in rest.dropFirst() {
-            if escaped { out.append(ch); escaped = false; continue }
-            if ch == "\\" && quote == "\"" { escaped = true; continue }
+        var chars = rest.dropFirst()[...]
+        while let ch = chars.popFirst() {
             if ch == quote { return out }
-            out.append(ch)
+            guard ch == "\\" && quote == "\"" else { out.append(ch); continue }
+            guard let e = chars.popFirst() else { return nil }
+            if let s = simple[e] { out.append(s); continue }
+            guard e == "u" || e == "U" else { return nil }  // an unknown escape is a TOML error
+            let n = e == "u" ? 4 : 8
+            let hex = String(chars.prefix(n))
+            guard hex.count == n, let code = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(code) else { return nil }
+            out.unicodeScalars.append(scalar)
+            chars = chars.dropFirst(n)
         }
-        return nil  // no closing quote: not a value load_config would accept
+        return nil  // no closing quote
     }
 
     /// Providers the app shows (the fork's Copilot-only surface): the Copilot

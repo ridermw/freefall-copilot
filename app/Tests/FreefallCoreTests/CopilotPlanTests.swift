@@ -41,6 +41,10 @@ import Testing
         #expect(CopilotPlan.configuredBin(env: [:], configText: "copilot_bin = '/u/a#b/copilot'") == "/u/a#b/copilot")
         #expect(CopilotPlan.configuredBin(env: [:], configText: "# copilot_bin = \"/old\"\ncopilot_bin = \"/new\"") == "/new")
         #expect(CopilotPlan.configuredBin(env: [:], configText: "copilot_bin = \"/unterminated") == nil)
+        // Basic-string escapes decode as tomllib does; literal strings keep backslashes.
+        #expect(CopilotPlan.configuredBin(env: [:], configText: #"copilot_bin = "/u/a\\b/\"q\"/caf\u00e9/copilot""#) == "/u/a\\b/\"q\"/café/copilot")
+        #expect(CopilotPlan.configuredBin(env: [:], configText: #"copilot_bin = '/u/a\b/copilot'"#) == #"/u/a\b/copilot"#)
+        #expect(CopilotPlan.configuredBin(env: [:], configText: #"copilot_bin = "/u/\q/copilot""#) == nil)  // invalid escape
         #expect(CopilotPlan.find(path: nil, home: "/h", explicit: CopilotPlan.configuredBin(env: [:], configText: toml),
                                  cwd: "/w", isTrusted: { $0 == "/opt/tools/copilot" }) == "/opt/tools/copilot")
     }
