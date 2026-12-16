@@ -1459,6 +1459,7 @@ class Brain:
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            premium_requests=getattr(pt, "premium_requests", None),  # fork: what a Copilot turn cost
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,

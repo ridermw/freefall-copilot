@@ -99,6 +99,16 @@ class CopilotProvider:
         is sent) so the first request does not wait for it (14A)."""
         await self._runtime()
 
+    async def _read_usage(self, session: Any) -> None:
+        """Premium requests this turn cost (one session per turn), for the run log."""
+        try:
+            async with asyncio.timeout(2):
+                metrics = await session.rpc.usage.get_metrics()
+            cost = getattr(metrics, "total_premium_request_cost", None)
+            self.timing.premium_requests = float(cost) if isinstance(cost, (int, float)) else None
+        except Exception:
+            self.timing.premium_requests = None
+
     async def close(self) -> None:
         """Forget the runtime; the CLI itself stops at rt.close_all() or exit."""
         self._rt = None
@@ -164,6 +174,7 @@ class CopilotProvider:
                     raise rt.classify(f"{code} {getattr(data, 'message', '')}".strip())
                 elif kind == "session.idle":
                     finished = True
+                    await self._read_usage(session)
                     break
         except TimeoutError as exc:
             dead = True  # a CLI that went quiet without an error is restarted too
