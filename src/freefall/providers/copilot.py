@@ -131,14 +131,17 @@ class CopilotProvider:
         dead = False
         offset = 0
         held: list[str] = []  # typed mode: chat text, used only if no tool was called
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.turn_timeout_s  # covers send() too: a CLI may never acknowledge it
         try:
             try:
-                await session.send(text, attachments=attachments(images))
+                async with asyncio.timeout_at(deadline):
+                    await session.send(text, attachments=attachments(images))
+            except TimeoutError:
+                raise
             except Exception as exc:
                 raise rt.classify(exc) from exc
             self.timing.mark_headers()
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + self.turn_timeout_s
             while True:
                 if deadline - loop.time() <= 0:
                     raise TimeoutError
