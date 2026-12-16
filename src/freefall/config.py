@@ -275,6 +275,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     copilot_bin: str = ""
     copilot_effort: str = ""  # reasoning effort per planner turn; "" = the model's default
+    # Steering (fork): a stale plan or a new request while copilot: is planning
+    # goes into the running turn instead of stopping it. Off until evaluated.
+    copilot_steering: bool = False
     # When the Copilot SDK cannot start: "acp" = plan through the same CLI's ACP
     # mode instead (copilot-acp:, said in brain.log and doctor), "off" = report it.
     copilot_fallback: str = "acp"

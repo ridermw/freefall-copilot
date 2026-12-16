@@ -443,6 +443,23 @@ class Brain:
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
+    async def steer(self, text: str, *, images=(), mode: str = "immediate", source: str | None = None) -> bool:
+        """Fork: hand `text` to the turn the planner is streaming, when the
+        provider can (SteerableProvider). Lines parsed before an immediate
+        steer are dropped, never run. False: nothing changed."""
+        from ..providers.base import SteerableProvider
+
+        if not isinstance(self.provider, SteerableProvider) or self.killswitch.stopped:
+            return False
+        cut = self.clock.now()
+        if not await self.provider.steer(text, images=images, mode=mode, source=source):
+            return False
+        if mode == "immediate":
+            self._steer_cut = cut
+        self.steered = getattr(self, "steered", 0) + 1
+        self._log("steered", mode=mode, source=source or "user")
+        return True
+
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)
@@ -1580,6 +1597,12 @@ class Brain:
                 if item is None:
                     return
                 cmd, timing, assessment, plan = item
+                cut = getattr(self, "_steer_cut", None)
+                if cut is not None and timing.line_done_t <= cut:
+                    # Written before the plan was steered: stale, never run (fork).
+                    self.print(f"dropped after steering: {cmd.raw}")
+                    self._log("steer_dropped", raw=cmd.raw)
+                    continue
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment, plan)
@@ -1593,6 +1616,7 @@ class Brain:
                     self._watchers.append(w)
 
         assessments = []
+        self._steer_cut = None  # a steer cuts only the turn it happened in (fork)
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
@@ -1803,6 +1827,15 @@ class Brain:
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
             )
             if answers and (answers[0].probability or 0) >= 0.6:
+                if await self.steer(
+                    "The screen changed unexpectedly. Lines you wrote before this were dropped and did not run; "
+                    "plan again from this screenshot.",
+                    images=[f],
+                    source="system",
+                ):
+                    self.print(f"needs_replan p={answers[0].probability:.2f}: steered the running turn")
+                    base = f
+                    continue
                 self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")

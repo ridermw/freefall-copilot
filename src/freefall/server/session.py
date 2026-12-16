@@ -937,6 +937,9 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        steered = await self.steer_running(text, user)
+        if steered is not None:
+            return steered
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -984,6 +987,28 @@ class Session:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    async def steer_running(self, text, user):
+        """Fork (copilot_steering): a user's request while a planner task runs
+        goes into that turn instead of "busy". "then ..."/"also ..." queue after
+        it; anything else corrects it now. Stop words never steer: the app's
+        Stop does that. None when it was not steered."""
+        b = self.planning
+        if not (user and self.cfg.copilot_steering and b is not None and self.job and not self.job.done()):
+            return None
+        if self.current is None or self.stopping or self.acting:
+            return None
+        words = text.strip().lower()
+        if not words or words.split()[0] in ("stop", "cancel", "abort", "halt"):
+            return None
+        then = ("then ", "also ", "and then ", "after that ", "afterwards ")
+        mode = "enqueue" if words.startswith(then) else "immediate"
+        frame = self.ring.newest()
+        if not await b.steer(text, images=[frame] if frame else [], mode=mode):
+            return None
+        b.transcript.append(text)
+        t = self.tasks.get(self.current)
+        return self.describe(t) if t else None
 
     async def fresh(self):
         if self.fresh_after is not None:

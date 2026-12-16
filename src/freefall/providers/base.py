@@ -37,6 +37,7 @@ __all__ = [
     "StreamTiming",
     "ProviderError",
     "Delta",
+    "SteerableProvider",
 ]
 
 
@@ -102,6 +103,20 @@ class StreamTiming:
 
     def mark_done(self) -> None:
         self.done_at = time.monotonic()
+
+
+@runtime_checkable
+class SteerableProvider(Protocol):
+    """Optional (fork): a provider that can take a message into the turn it is
+    streaming right now, instead of the brain stopping it and starting over.
+    `mode`: "immediate" (steer the current turn) or "enqueue" (after it).
+    `source`: None for the user, "system" for Freefall itself. Returns True only
+    when the message reached a live turn; False means "not now", and the brain
+    does what it does for any provider."""
+
+    async def steer(
+        self, text: str, *, images: Sequence[Frame] = (), mode: str = "immediate", source: str | None = None
+    ) -> bool: ...
 
 
 @runtime_checkable

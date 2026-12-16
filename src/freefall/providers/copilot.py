@@ -91,6 +91,7 @@ class CopilotProvider:
         self._rt: rt.CopilotRuntime | None = None
         self._acp: Any = None  # copilot-acp: provider, set once at start-up (4A)
         self.fallback_reason = ""
+        self._live: Any = None  # the session of the turn streaming now (steering)
         self._started = False
 
     async def _runtime(self) -> rt.CopilotRuntime:
@@ -129,6 +130,24 @@ class CopilotProvider:
         is sent) so the first request does not wait for it (14A)."""
         if await self._start() is None:
             await self._acp.warm()
+
+    async def steer(
+        self, text: str, *, images: Sequence[Frame] = (), mode: str = "immediate", source: str | None = None
+    ) -> bool:
+        """Send `text` (and frames) into the turn streaming now (SteerableProvider).
+        Off unless copilot_steering is on; False when no turn is live or the
+        send fails, so the brain falls back to stopping and replanning."""
+        session = self._live
+        if session is None or not getattr(self.config, "copilot_steering", False):
+            return False
+        if mode not in ("immediate", "enqueue"):
+            raise ValueError("mode must be immediate or enqueue")
+        try:
+            async with asyncio.timeout(5):
+                await session.send(text, attachments=attachments(images) or None, mode=mode, source=source)
+        except Exception:
+            return False  # a failed send changes nothing; an accepted one is never resent
+        return session is self._live
 
     async def close(self) -> None:
         """Forget the runtime; the CLI itself stops at rt.close_all() or exit."""
@@ -175,6 +194,7 @@ class CopilotProvider:
             except Exception as exc:
                 raise rt.classify(exc) from exc
             self.timing.mark_headers()
+            self._live = session
             while True:
                 if deadline - loop.time() <= 0:
                     raise TimeoutError
@@ -216,6 +236,7 @@ class CopilotProvider:
                 dead = True
             raise
         finally:
+            self._live = None
             if not finished:
                 # Stopped (Esc twice, a new utterance, an error): stop Copilot too.
                 try:
