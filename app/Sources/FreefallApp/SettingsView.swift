@@ -173,6 +173,7 @@ struct SettingsView: View {
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
+                        if name == CopilotPlan.providerName { state.setUseCopilotPlan(true); return }
                         state.provider = name
                         state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
@@ -210,8 +211,8 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
-            // freefall-copilot: API keys only for a provider that needs one (the Copilot plan does not).
-            if BrainLaunch.provider(named: state.provider).keyAccount != nil {
+            // freefall-copilot: API keys only when something needs one (the Copilot plan does not).
+            if state.showsKeyEditor {
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }

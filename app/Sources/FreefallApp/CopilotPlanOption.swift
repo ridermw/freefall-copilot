@@ -8,6 +8,12 @@ import SwiftUI
 extension AppState {
     var useCopilotPlan: Bool { provider == CopilotPlan.providerName }
 
+    /// Settings > Models shows the API-key editor when the planner needs a key,
+    /// or a voice feature does: cloud speech to text, or OpenAI spoken replies.
+    var showsKeyEditor: Bool {
+        BrainLaunch.provider(named: provider).keyAccount != nil || !voiceKeptLocal || voiceEngine == .openai
+    }
+
     /// Turn the Copilot plan on, or back off to the provider from before.
     func setUseCopilotPlan(_ on: Bool) {
         guard on != useCopilotPlan else { return }

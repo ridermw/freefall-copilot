@@ -409,8 +409,13 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
-        // freefall-copilot: the voice stays on this Mac by default (download it in onboarding or Settings > Voice).
-        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel") ?? LocalSpeechModel.defaultID)?.id ?? ""
+        // freefall-copilot: a first run keeps the voice on this Mac (download it in onboarding or
+        // Settings > Voice), saved at once so finishing onboarding does not change it on the next
+        // launch. An install onboarded before keeps the voice it had (cloud or a Whisper server).
+        let storedSpeech = d.string(forKey: "speechModel")
+        let speech = LocalSpeechModel.named(storedSpeech ?? (d.bool(forKey: "onboarded") ? nil : LocalSpeechModel.defaultID))?.id ?? ""
+        speechModel = speech
+        if storedSpeech == nil && speech == LocalSpeechModel.defaultID { d.set(speech, forKey: "speechModel") }
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -685,6 +690,7 @@ final class AppState: ObservableObject {
     /// ChatGPT plan restarts through `setUseChatGPTPlan`.
     func chooseModel(_ name: String) {
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
+        if name == CopilotPlan.providerName { setUseCopilotPlan(true); return }  // remembers the provider before
         guard provider != name else { return }
         if name == "Demo" {
             useDemoModel()

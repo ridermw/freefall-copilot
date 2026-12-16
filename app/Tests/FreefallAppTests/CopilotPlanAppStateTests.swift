@@ -1,0 +1,62 @@
+import Foundation
+import FreefallCore
+import Testing
+@testable import FreefallApp
+
+/// freefall-copilot: the app side of "Use my GitHub Copilot plan".
+@MainActor
+@Suite(.serialized) struct CopilotPlanAppStateTests {
+    static let suite = "ai.freefall.app.copilot-plan-tests"
+
+    func freshStore() -> UserDefaults {
+        let store = UserDefaults(suiteName: Self.suite)!  // never the real settings
+        store.removePersistentDomain(forName: Self.suite)
+        return store
+    }
+
+    @Test func aFirstRunKeepsTheVoiceOnThisMacAndSavesThatChoice() {
+        let store = freshStore()
+        defer { store.removePersistentDomain(forName: Self.suite) }
+        #expect(AppState(store: store).speechModel == LocalSpeechModel.defaultID)
+        #expect(store.string(forKey: "speechModel") == LocalSpeechModel.defaultID)
+        store.set(true, forKey: "onboarded")  // finishing onboarding changes nothing on the next launch
+        #expect(AppState(store: store).speechModel == LocalSpeechModel.defaultID)
+    }
+
+    @Test func anInstallOnboardedBeforeKeepsItsEarlierVoice() {
+        let store = freshStore()
+        defer { store.removePersistentDomain(forName: Self.suite) }
+        store.set(true, forKey: "onboarded")  // never saved a speech model: cloud or a Whisper server
+        #expect(AppState(store: store).speechModel == "")
+        #expect(store.string(forKey: "speechModel") == nil)
+        store.set("whisper:small", forKey: "speechModel")  // an explicit choice is kept
+        #expect(AppState(store: store).speechModel == "whisper:small")
+    }
+
+    @Test func choosingTheCopilotPlanAnyWayRemembersTheProviderBefore() {
+        let state = onboardingState()
+        state.provider = "Local"
+        state.model = "my-local-model"
+        state.chooseModel(CopilotPlan.providerName)  // onboarding and the popover offer
+        #expect(state.useCopilotPlan && state.model == "auto")
+        state.setUseCopilotPlan(false)
+        #expect(state.provider == "Local" && state.model == "my-local-model")
+    }
+
+    @Test func theKeyEditorShowsForAKeyedPlannerOrACloudVoice() {
+        let state = onboardingState()
+        state.provider = CopilotPlan.providerName
+        state.voiceLocal = false
+        state.voiceEngine = .system
+        state.speechModel = LocalSpeechModel.defaultID
+        #expect(!state.showsKeyEditor)  // Copilot plan, voice on this Mac: no key needed
+        state.speechModel = ""  // cloud speech to text needs the OpenAI key
+        #expect(state.showsKeyEditor)
+        state.speechModel = LocalSpeechModel.defaultID
+        state.voiceEngine = .openai  // OpenAI spoken replies too
+        #expect(state.showsKeyEditor)
+        state.voiceEngine = .system
+        state.provider = "OpenAI"
+        #expect(state.showsKeyEditor)
+    }
+}
