@@ -348,6 +348,13 @@ import FreefallCore
         #expect(!t.log.contains { $0.hasPrefix("children") })  // the search answered: no walk
     }
 
+    @Test func aPasswordSubroleCountsWithoutARole() {
+        let t = page()
+        t.subrole[12] = .value("AXSecureTextField")  // no AXRole
+        t.search[2] = .value([12])
+        #expect(SecureFieldMask.checkPage(2, t.ops) == .found)
+    }
+
     @Test func aSearchThatFailsOrTimesOutNeverLetsFramesThrough() {
         let t = page()
         t.search[2] = .failed(.cannotComplete)

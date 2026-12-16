@@ -430,7 +430,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             let r: String
             switch ax.role(e) {
             case .value(let v): r = v
-            case .absent: return false
+            case .absent: r = ""  // the subrole alone can still say password field, as in classify
             case .failed: return nil
             }
             switch ax.subrole(e) {
