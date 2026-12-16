@@ -165,13 +165,17 @@ _OPEN = r"(?:\$\(|<\(|(?<![\w\]])=\(|`)"
 _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
 # An interpreter whose program is the fetch: a substitution as its first
 # argument after options, or as the program of -c, -e, -r, -Command
-# (`python3 <(curl x)`, `python3 -c "$(curl x)"`, `node -e "$(curl x)"`).
+# (`python3 <(curl x)`, `python3 -c "$(curl x)"`, `node -e "$(curl x)"`),
+# also fed to stdin, the program it reads with no script argument
+# (`python3 <<< "$(curl x)"`, `python3 - < <(curl x)`), as for shells.
 # `python3 -m json.tool <(curl x)` and `python3 parse.py <(curl x)` read the
-# fetch as data.
+# fetch as data, and so does `python3 parse.py < <(curl x)`.
 # Not right after "-": an option token (`-python3`) is never a start, so
 # one start's options never run over the next (`python3 -` repeated grew
 # with the square of the length).
-_INTERP_RUNS = rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+\s++[\"']?{_OPEN}[^)`]*?{_FETCH}"
+_INTERP_RUNS = (
+    rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+(?:\s++-(?=\s))?\s*+(?:<<<|<)?\s*+[\"']?{_OPEN}[^)`]*?{_FETCH}"
+)
 # Between the shell word and the substitution: no ; & | or line break outside
 # a $(...) group, and no second shell word (its own match starts there).
 _BETWEEN = (
