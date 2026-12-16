@@ -22,6 +22,26 @@ py -3.12 -m venv .venv
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
 
+## Before you open a pull request (outside contributors)
+
+This fork is maintained by one person. CI and Copilot review cost real time and
+money, so workflows on pull requests from outside contributors **don't run until
+a maintainer approves them**. A maintainer approves only pull requests that
+show the contributor has already done the work below. Pull requests without it
+are closed without running CI.
+
+1. **Open an issue first** for anything beyond a small fix, and wait for a reply
+   before writing the code.
+2. **Run `make ci` on your own machine** (see the merge gate below) until it
+   passes. Paste its last lines into the "`make ci` output" section of the
+   pull request template.
+3. **Review your own change.** If you have GitHub Copilot, run `/review` in
+   Copilot CLI (or your editor) on your own Copilot plan, not this
+   repository's, and fix what it finds.
+4. **Keep it small:** one change per pull request, with tests (see Rules).
+5. **Fill in every section of the pull request template** and tick the
+   checklist honestly.
+
 ## The merge gate: `make ci`
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
@@ -88,3 +108,44 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 ## Style
 
 Python 3.11+, type hints, small modules, plain docstrings that say why. Run `make ci` before sending a change.
+
+## Fork: syncing upstream
+
+This fork (ridermw/freefall-copilot) adds GitHub Copilot to upstream Freefall
+and merges upstream's `main` in regularly. Changes stay additive so the
+merges stay small. Public `main` is never rebased or force-pushed.
+
+- A weekly workflow (`.github/workflows/upstream-check.yml`) opens one issue
+  when upstream has commits this fork lacks, and closes it once synced.
+- `make sync-upstream` merges upstream `main` into `sync/upstream-<date>-<sha>`,
+  re-applies the fork identity (`make fork-identity`), checks it, pushes and
+  opens a PR. You push it, so CI and the Copilot review run.
+- Merge sync PRs with a **merge commit**, never squash or rebase.
+
+When the merge stops on a conflict, resolve it on the sync branch and commit.
+Then run `python3 scripts/fork_identity.py`, commit whatever it changed
+(`git commit -am "Fork identity after the upstream merge"`), check with
+`python3 scripts/fork_identity.py --check && make ci`, push and open the PR,
+so the pushed commit has the fork links, not only your working tree. Where
+the fork touches upstream files:
+
+| Upstream file | Fork change | On conflict |
+|---|---|---|
+| README, docs/, install.sh, update.py, CODEOWNERS, SECURITY.md | links point at the fork (`scripts/fork_identity.py`) | take upstream's text for upstream's lines, then run `make fork-identity` |
+| README "About this fork", the fork's provider rows and notes, lines ending `<!-- keep-upstream -->` | fork-only text (disclaimer, credits) | always keep it; `tests/test_fork_identity.py` fails if the disclaimer or credits go |
+| `pyproject.toml`, `scripts/brain-lock*.txt` | the Copilot SDK pins | keep both sides' pins, then `python3 scripts/dmg_brain.py lock` (regenerates both locks) |
+| `providers/__init__.py` `VENDORS` | `copilot`, `github-copilot`, `copilot-acp` | keep both sides' entries |
+| `config.py` | `copilot_bin` (untrusted from ./freefall.toml), `copilot_effort`, `copilot_fallback` | keep both sides |
+| `cli.py` `_key_vendor` no-key set | the Copilot vendors | keep both sides |
+| `server/session.py` `WARM_VENDORS` | the Copilot vendors | keep one set with both sides' entries |
+| `providers/acp.py`, `tests/test_acp_provider.py` | upstream PR #841, merged early | take upstream's version if #841 merged upstream |
+| `redact.py` | GitHub token shapes | take upstream's if it added them (#261), keep ours otherwise |
+
+Fork-only files (`scripts/fork_identity.py`, `scripts/sync_upstream.sh`,
+`TODOS.md`, and the Copilot provider files `providers/copilot*.py` and
+`tests/test_copilot*.py` as they land) never conflict. Once the Copilot
+runtime has landed, `tests/test_copilot_provider.py` also checks the
+`chatgpt.py` helpers it reuses; if upstream changed them, adapt
+`copilot_runtime.py` in the sync PR. The table above lists the fork's
+touchpoints in upstream files as the Copilot PRs land; until one has, its
+row does not apply.
