@@ -286,3 +286,9 @@ bench-speed: venv
 bench-report: venv
 	$(PY) scripts/bench_report.py
 
+
+# Fork only: point links, the installer and the update feed at ridermw/freefall-copilot.
+# Run after every upstream merge; tests/test_fork_identity.py fails until it is run.
+.PHONY: fork-identity
+fork-identity:
+	python3 scripts/fork_identity.py
