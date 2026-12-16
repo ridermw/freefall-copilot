@@ -14,6 +14,19 @@ import Testing
         return store
     }
 
+    @Test func aFirstRunPlansWithCopilotAndAnOldSavedModelKeepsItsOpenAIProvider() {
+        let store = freshStore()
+        defer { store.removePersistentDomain(forName: Self.suite) }
+        let first = AppState(store: store)
+        #expect(first.provider == CopilotPlan.providerName && first.model == "auto")
+        first.model = "gpt-5.6-luna"  // a later model edit stays with the Copilot plan
+        #expect(AppState(store: store).provider == CopilotPlan.providerName)
+        store.removePersistentDomain(forName: Self.suite)
+        store.set("ft:gpt-6-luna:acme", forKey: "model")  // edited the model, never the provider (old default OpenAI)
+        let old = AppState(store: store)
+        #expect(old.provider == "OpenAI" && old.model == "ft:gpt-6-luna:acme")
+    }
+
     @Test func aFirstRunKeepsTheVoiceOnThisMacAndSavesThatChoice() {
         let store = freshStore()
         defer { store.removePersistentDomain(forName: Self.suite) }

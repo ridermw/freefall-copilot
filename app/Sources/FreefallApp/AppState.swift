@@ -390,10 +390,14 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        // freefall-copilot: a first launch plans with the GitHub Copilot plan.
-        let storedProvider = d.string(forKey: "provider") ?? CopilotPlan.providerName
+        // freefall-copilot: a first launch plans with the GitHub Copilot plan, saved at once so a
+        // later model edit stays with it. An install from before with a saved model but no saved
+        // provider was on OpenAI (the old default): keep that pair.
+        let storedModel = d.string(forKey: "model")
+        let storedProvider = d.string(forKey: "provider") ?? (storedModel != nil ? "OpenAI" : CopilotPlan.providerName)
+        if d.string(forKey: "provider") == nil { d.set(storedProvider, forKey: "provider") }
         provider = storedProvider
-        model = d.string(forKey: "model") ?? BrainLaunch.provider(named: storedProvider).defaultModel
+        model = storedModel ?? BrainLaunch.provider(named: storedProvider).defaultModel
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
