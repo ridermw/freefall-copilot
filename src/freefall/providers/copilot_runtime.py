@@ -9,11 +9,12 @@ Copilot consumer (planner, decider, grounder, Live).
                  |        private home data_dir/copilot-home/<pid> (locked)
                  |        -> version range (2A) -> stored sign-in only (3A)
                  v
-           new_session(): mode=empty, system_message=replace, only the
-                 Freefall tools (skip_permission), every other permission
-                 denied, no repo/host hooks, no memory, no infinite
-                 sessions -> self-check (17A): exactly those tools, no
-                 skills, no MCP servers, or the session is refused
+           new_session(): system_message=replace, only the Freefall tools
+                 (skip_permission), every other permission denied, no
+                 skills, custom instructions, MCP servers, extensions,
+                 repo/host hooks, memory, infinite sessions or git ->
+                 self-check (17A): exactly those tools, no skills, no MCP
+                 servers, or the session is refused
                  |
            close_all() at shutdown (and atexit) -> stops the CLI, removes the home
            a session that cannot be deleted -> the runtime is retired and its
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import json
 import os
 import re
@@ -39,7 +41,7 @@ import secrets
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable, Iterator, Sequence
 
 from ..types import ToolSpec
 from .base import ProviderError
@@ -69,6 +71,9 @@ _CHILD_ENV = {
     "COPILOT_AUTO_UPDATE": "false",
     "COPILOT_TELEMETRY_DISABLED": "true",
 }
+# A session end (disconnect + delete) or a CLI stop that takes longer than this
+# is abandoned: the runtime is stopped hard and its home removed.
+END_TIMEOUT_S = 5.0
 # Saved account list (host, kind, login) copied into the private home so the
 # CLI can find the user's sign-in. Credentials stay in the system keychain.
 _SEED_KEYS = ("loggedInUsers", "lastLoggedInUser")
@@ -229,6 +234,24 @@ def _try_lock(path: Path) -> int | None:
     return fd
 
 
+@contextlib.contextmanager
+def _root_lock(root: Path) -> Iterator[None]:
+    """A blocking, cross-process lock on root/.sweep.lock (held only briefly)."""
+    fd = os.open(root / ".sweep.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for up to ~10 s
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # releases the lock
+
+
 def sweep_homes(root: Path) -> int:
     """Remove homes whose lock nobody holds (their brain is gone). Returns how many."""
     removed = 0
@@ -259,15 +282,18 @@ class PrivateHome:
         CLI path or event loop, the ACP fallback, a replacement starting while
         the old one stops) never share or replace one."""
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        sweep_homes(root)
-        while True:
-            path = root / f"{os.getpid()}-{tag}-{secrets.token_hex(4)}"
-            try:
-                path.mkdir(mode=0o700)
-                break
-            except FileExistsError:
-                continue
-        fd = _try_lock(path / ".lock")
+        # Sweep, create and lock under one root lock: another brain's sweep
+        # can never see this home between its mkdir and its lock.
+        with _root_lock(root):
+            sweep_homes(root)
+            while True:
+                path = root / f"{os.getpid()}-{tag}-{secrets.token_hex(4)}"
+                try:
+                    path.mkdir(mode=0o700)
+                    break
+                except FileExistsError:
+                    continue
+            fd = _try_lock(path / ".lock")
         home = cls(path, fd)
         seed_home(path, user_home)
         _HOMES.add(home)
@@ -373,7 +399,11 @@ def _default_client_factory(path: str, env: dict[str, str], home: str) -> Any:
     from copilot import CopilotClient, RuntimeConnection
 
     conn = RuntimeConnection.for_spawned_stdio(path=path, env=env, working_directory=home, base_directory=home)
-    return CopilotClient(mode="empty", runtime=conn, github={"use_logged_in_user": True})
+    # Not mode="empty": SDK 2.0.14 then sets COPILOT_DISABLE_KEYTAR=1, which
+    # hides the user's `copilot login` from the CLI. "coding-agent" keeps the
+    # keychain; every feature it would turn on is turned off per session in
+    # new_session() and proved off by self_check() before anything is sent.
+    return CopilotClient(mode="coding-agent", runtime=conn, github={"use_logged_in_user": True})
 
 
 @dataclass
@@ -419,6 +449,12 @@ class CopilotRuntime:
                 "enable_host_hooks": False,
             },
             "state": {"infinite_sessions": {"enabled": False}, "memory": {"enabled": False}},
+            "skills": {"enabled": False},
+            "instructions": {"skip_custom_instructions": True},
+            "mcp": {"servers": {}, "enable_apps": False},
+            "extensions": {"enabled": False},
+            "github": {"telemetry_enabled": False},
+            "git": {"enable_host_git_operations": False, "coauthor_enabled": False},
             "events": {"streaming": streaming},
         }
         if model and model != "auto":
@@ -439,25 +475,47 @@ class CopilotRuntime:
 
     async def end_session(self, session: Any) -> None:
         """Disconnect and delete the session record (it holds screenshots).
-        If it cannot be deleted, the runtime is retired and its home (with the
-        record) removed; the next request starts a fresh one."""
+        If it cannot be deleted in END_TIMEOUT_S, the runtime is retired and
+        its home (with the record) removed; the next request starts a fresh
+        one. A cancel arriving meanwhile (the brain stopping the turn) waits
+        for this to finish first, so no record is ever left behind."""
+        task = asyncio.ensure_future(self._end(session))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task  # bounded by END_TIMEOUT_S, then cancellation goes on
+            raise
+
+    async def _end(self, session: Any) -> None:
         sid = getattr(session, "session_id", "")
         try:
-            await session.disconnect()
-        except Exception:
-            pass
-        try:
-            await self.client.delete_session(sid)
-        except Exception:
+            async with asyncio.timeout(END_TIMEOUT_S):
+                try:
+                    await session.disconnect()
+                except Exception:
+                    pass
+                await self.client.delete_session(sid)
+        except Exception:  # failed or stalled: never hold up Stop or the next request
             await self.close()
         self.sessions.discard(sid)
 
     async def close(self) -> None:
+        """Stop the CLI (bounded, then forced) and remove the home. A cancel
+        arriving meanwhile waits for this to finish, so nothing is left behind."""
         if self.closed:
             return
         self.closed = True
+        task = asyncio.ensure_future(self._close())
         try:
-            await self.client.stop()
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    async def _close(self) -> None:
+        try:
+            async with asyncio.timeout(END_TIMEOUT_S):
+                await self.client.stop()
         except Exception:
             try:
                 await self.client.force_stop()
@@ -507,7 +565,9 @@ async def close_all() -> None:
 async def _start(
     config: Any, path: str, loop: asyncio.AbstractEventLoop, factory: Callable[..., Any]
 ) -> CopilotRuntime:
-    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    # Absolute: the CLI runs with the home as its working folder and would
+    # resolve a relative COPILOT_HOME beneath it, away from the seeded home.
+    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
     home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
     try:
         client = factory(path, runtime_env(path, str(home.path)), str(home.path))
