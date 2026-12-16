@@ -51,6 +51,17 @@ def test_doctor_says_how_to_fix_a_signed_out_copilot_when_it_is_selected():
     assert fix is None  # not selected: nothing to fix
 
 
+def test_a_file_error_in_the_copilot_probe_does_not_stop_doctor():
+    def no_home(cfg, cli):
+        raise PermissionError(13, "Permission denied", "/private/home")
+
+    line, fix = copilot_plan_check(Config(provider="copilot:"), find=lambda c: "/opt/copilot", probe=no_home)
+    assert "could not start (PermissionError); selected" in line and "writable" in fix
+    assert "/private/home" not in line + fix  # the type only, never the message
+    line, fix = copilot_plan_check(Config(provider="fake:demo"), find=lambda c: "/opt/copilot", probe=no_home)
+    assert fix is None
+
+
 def test_doctor_without_a_copilot_cli(monkeypatch):
     monkeypatch.setattr("freefall.cli.chatgpt_ownership_issue", lambda: None)
     line, fix = copilot_plan_check(Config(provider="copilot:"), find=lambda c: None)
