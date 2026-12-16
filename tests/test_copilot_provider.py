@@ -465,6 +465,27 @@ def test_a_relative_data_dir_still_gives_an_absolute_home(tmp_path, made, monkey
     asyncio.run(run())
 
 
+def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+
+        async def slow_stop():
+            await asyncio.sleep(0.05)
+            c.stopped = True
+
+        c.stop = slow_stop
+        task = asyncio.ensure_future(runtime.close())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert c.stopped and not runtime.home.path.exists()
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
 def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
     async def run():
         cfg = Config(data_dir=str(tmp_path / "data"))

@@ -500,9 +500,19 @@ class CopilotRuntime:
         self.sessions.discard(sid)
 
     async def close(self) -> None:
+        """Stop the CLI (bounded, then forced) and remove the home. A cancel
+        arriving meanwhile waits for this to finish, so nothing is left behind."""
         if self.closed:
             return
         self.closed = True
+        task = asyncio.ensure_future(self._close())
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    async def _close(self) -> None:
         try:
             async with asyncio.timeout(END_TIMEOUT_S):
                 await self.client.stop()
