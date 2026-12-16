@@ -74,6 +74,10 @@ _CHILD_ENV = {
 # A session end (disconnect + delete) or a CLI stop that takes longer than this
 # is abandoned: the runtime is stopped hard and its home removed.
 END_TIMEOUT_S = 5.0
+# Start-up (handshake, status, sign-in) and opening a session (with its
+# self-check): a CLI that stops answering here is treated as dead.
+START_TIMEOUT_S = 30.0
+SESSION_TIMEOUT_S = 20.0
 # Saved account list (host, kind, login) copied into the private home so the
 # CLI can find the user's sign-in. Credentials stay in the system keychain.
 _SEED_KEYS = ("loggedInUsers", "lastLoggedInUser")
@@ -462,12 +466,19 @@ class CopilotRuntime:
         if effort:
             opts["inference"] = {"reasoning_effort": effort}
         try:
-            session = await self.client.create_session(**opts)
+            async with asyncio.timeout(SESSION_TIMEOUT_S):
+                session = await self.client.create_session(**opts)
+        except TimeoutError as exc:
+            raise CopilotError("transport", "the GitHub Copilot CLI did not open a session in time") from exc
         except Exception as exc:
             raise classify(exc) from exc
         self.sessions.add(session.session_id)
         try:
-            await self_check(session, names)
+            try:
+                async with asyncio.timeout(SESSION_TIMEOUT_S):
+                    await self_check(session, names)
+            except TimeoutError as exc:
+                raise CopilotError("transport", "the GitHub Copilot CLI did not answer the lockdown check") from exc
         except BaseException:
             await self.end_session(session)
             raise
@@ -580,9 +591,12 @@ async def _start(
     rt = CopilotRuntime(path=path, home=home, client=client, loop=loop)
     try:
         try:
-            await client.start()
-            status = await client.get_status()
-            auth = await client.get_auth_status()
+            async with asyncio.timeout(START_TIMEOUT_S):  # the SDK's RPCs wait forever by default
+                await client.start()
+                status = await client.get_status()
+                auth = await client.get_auth_status()
+        except TimeoutError as exc:
+            raise CopilotError("transport", f"the GitHub Copilot CLI did not start in {START_TIMEOUT_S:.0f} s") from exc
         except Exception as exc:
             raise classify(exc) from exc
         rt.cli_version = str(getattr(status, "version", "") or "")
