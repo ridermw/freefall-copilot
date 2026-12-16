@@ -77,6 +77,36 @@ def test_valid_numeric_env_overrides_load(monkeypatch, tmp_path):
     assert cfg.max_turns == 12
 
 
+@pytest.mark.parametrize("bad_value", ["ture", "enabled", "2", "y"])
+@pytest.mark.parametrize("env_name", ["FREEFALL_DRY_RUN", "FREEFALL_CONFIRMATIONS", "FREEFALL_DEXTER_ALLOW_CLEARTEXT"])
+def test_unrecognised_bool_env_raises_instead_of_reading_false(env_name, bad_value, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv(env_name, bad_value)
+    with pytest.raises(config.ConfigError, match=f"{env_name} must be one of"):
+        config.load_config()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("1", True), ("TRUE", True), (" yes ", True), ("on\n", True), ("0", False), (" False", False), ("off", False)],
+)
+def test_bool_env_ignores_case_and_surrounding_space(raw, expected, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_DRY_RUN", raw)
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", raw)
+    cfg = config.load_config()
+    assert cfg.dry_run is expected
+    assert cfg.confirmations is expected
+
+
+def test_cli_exits_2_on_unrecognised_bool_env(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_DRY_RUN", "ture")
+    assert main(["run", "--text", "hi"]) == 2
+    captured = capsys.readouterr()
+    assert "error: FREEFALL_DRY_RUN must be one of" in captured.err
+
+
 @pytest.mark.parametrize(
     ("env", "value"),
     [

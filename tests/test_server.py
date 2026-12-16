@@ -10,7 +10,7 @@ from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from brain_host import as_brain_host
-from ws_test_server import APP_OWNER_TOKEN, socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -50,12 +50,16 @@ async def until(ws, kind, **fields):
 
 @asynccontextmanager
 async def client(mode="dry-run", **create):
-    """A session from the app that started the brain (it presents the owner
-    token); pass owner_token=None for any other client."""
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"), owner_token=APP_OWNER_TOKEN)
-    create.setdefault("owner_token", APP_OWNER_TOKEN)
-    if create["owner_token"] is None:
-        del create["owner_token"]
+    """A session from the app that started the brain (it proves the owner
+    token); owner_token=None: any client of a brain started by hand (no
+    owner token), which serves every local client."""
+    token = create.pop("owner_token", APP_OWNER_TOKEN)
+    hub = Hub(
+        Config(provider="fake", decider="fake", stt="fake:search"),
+        owner_token=None if token is None else APP_OWNER_TOKEN,
+    )
+    if token is not None:
+        create.update(owner_fields(token))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
@@ -641,5 +645,54 @@ def test_session_create_rejects_malformed_displays(display):
                 await session.create({"modes": ["dry-run"], "displays": [display]})
         finally:
             await session.close()
+
+    asyncio.run(run())
+
+
+def test_raw_act_checks_element_table_floor_and_focus(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    from freefall.server import dispatch
+
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"risk": 0}))
+
+    async def run():
+        async with client("background", target_app="FixtureApp") as (ws, s):
+            await send(
+                ws,
+                "ax.elements",
+                table="t1",
+                frame_seq=17,
+                frame=[128, 96],
+                elements=[
+                    dict(n=1, role="AXTextField", placeholder="Search", id="search-field", x=4, y=10, w=80, h=16),
+                    dict(n=2, role="AXButton", title="Search", id="search-button", x=90, y=10, w=30, h=16),
+                    dict(n=3, role="AXButton", title="Delete selected", id="del-btn", x=4, y=60, w=30, h=16),
+                ],
+            )
+            await asyncio.sleep(0.05)
+
+            # Pixel click on Delete selected must trigger SafetyGate.floor despite risk=0.
+            work = asyncio.create_task(s.call("act", lines=["click 19 68"]))
+            q = await until(ws, "confirm.request")
+            assert 'button "Delete selected"' in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[0]
+
+            # Drag dropping onto Delete selected must also trigger SafetyGate.floor.
+            drag_work = asyncio.create_task(s.call("act", lines=["drag 105 18 19 68"]))
+            q2 = await until(ws, "confirm.request")
+            assert 'button "Delete selected"' in q2["summary"]
+            await send(ws, "confirm.reply", confirm_id=q2["confirm_id"], approved=False)
+            assert "denied" in (await drag_work)[0]
+
+            # Clicking a text field tracks focus so typing + Return runs without
+            # false "focused element is unknown" confirmation.
+            flow = asyncio.create_task(s.call("act", lines=["click 44 18", 'type "Jev"', "press return"]))
+            for want in ("click 44 18", 'type "Jev"', "press return"):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == want
+                await ack(ws, c)
+            assert all(line.endswith("(ok)") for line in await flow)
 
     asyncio.run(run())

@@ -36,7 +36,7 @@ The goal: plan with your **GitHub Copilot** plan through the GitHub Copilot SDK,
 
 macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/ridermw/freefall-copilot/releases).
 
-> **This fork has no published release yet.** The DMG button and the one-line installer below work once the first fork release (`v0.2.0-copilot.1`) is out; until then they fail at the download step, so build from source (further down).
+> **This fork has pre-releases only so far.** The DMG button below and the plain one-liner use the latest full release, so until one exists install the pre-release by its tag: `curl -fsSL https://ridermw.github.io/freefall-copilot/install.sh | FREEFALL_VERSION=v0.2.0-copilot.1 sh` (it checks the SHA-256 the same way), or download it from the [releases page](https://github.com/ridermw/freefall-copilot/releases).
 
 <p>
   <a href="https://github.com/ridermw/freefall-copilot/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -325,6 +325,20 @@ Cursor (`.cursor/mcp.json`):
 ```json
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
+
+GitHub Copilot CLI (writes `~/.copilot/mcp-config.json`):
+
+```bash
+copilot mcp add freefall -- freefall mcp
+```
+
+VS Code with GitHub Copilot (`.vscode/mcp.json`):
+
+```json
+{ "servers": { "freefall": { "type": "stdio", "command": "freefall", "args": ["mcp"] } } }
+```
+
+A Copilot agent driving Freefall this way is separate from whichever model Freefall itself plans with: the agent sends tasks and command lines, and every line still goes through Freefall's safety gate and mode. Drive still needs the app's consent.
 
 Tools:
 

@@ -35,10 +35,12 @@ import asyncio
 import atexit
 import contextlib
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Sequence
@@ -264,7 +266,10 @@ def sweep_homes(root: Path) -> int:
     for home in root.iterdir():
         if not home.is_dir() or home.is_symlink():
             continue
-        fd = _try_lock(home / ".lock")
+        try:
+            fd = _try_lock(home / ".lock")
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # its brain removed it just now (removal does not take the root lock)
         if fd is None:
             continue  # a running brain owns it
         os.close(fd)  # before removing: Windows cannot delete a locked file
@@ -350,7 +355,12 @@ def register_tools(specs: Sequence[ToolSpec], handler: ToolHandler) -> list[Any]
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # the model reads the error and can retry
-                return ToolResult(text_result_for_llm=f"error: {str(exc)[:300]}", result_type="failure")
+                from ..redact import redact_provider_text
+
+                # Redacted in full before the cut: no key reaches the model, not even half of one.
+                return ToolResult(
+                    text_result_for_llm=f"error: {redact_provider_text(str(exc))[:300]}", result_type="failure"
+                )
             return ToolResult(text_result_for_llm=str(text), result_type="success")
 
         return Tool(
@@ -403,6 +413,46 @@ async def self_check(session: Any, allowed: Sequence[str]) -> None:
 
 
 # ------------------------------------------------------------------ runtime
+class _RedactedStderr(logging.Handler):
+    """The SDK logs start-up and session failures with their tracebacks
+    before Freefall sees them; they reach stderr (and brain.log) only after
+    redaction, the whole formatted record at once."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from ..redact import redact_provider_text
+
+        try:
+            sys.stderr.write(redact_provider_text(self.format(record)) + "\n")
+            sys.stderr.flush()
+        except Exception:  # never handleError(): it would print the record unredacted
+            pass
+
+
+def redact_sdk_logs() -> None:
+    """Route every `copilot.*` log record through _RedactedStderr only."""
+    log = logging.getLogger("copilot")
+    if not any(isinstance(h, _RedactedStderr) for h in log.handlers):
+        handler = _RedactedStderr()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        log.addHandler(handler)
+    log.propagate = False
+
+
+async def _see_through(cleanup: Awaitable[None]) -> None:
+    """Run `cleanup` to the end however many cancels arrive meanwhile, then
+    let the cancel go on."""
+    task = asyncio.ensure_future(cleanup)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled or task.cancelled():
+        raise asyncio.CancelledError
+    task.result()
+
+
 def _default_client_factory(path: str, env: dict[str, str], home: str) -> Any:
     from copilot import CopilotClient, RuntimeConnection
 
@@ -426,6 +476,7 @@ class CopilotRuntime:
     cli_version: str = ""
     closed: bool = False
     sessions: set[str] = field(default_factory=set)
+    _closing: asyncio.Future | None = field(default=None, repr=False)
 
     async def new_session(
         self,
@@ -494,12 +545,7 @@ class CopilotRuntime:
         its home (with the record) removed; the next request starts a fresh
         one. A cancel arriving meanwhile (the brain stopping the turn) waits
         for this to finish first, so no record is ever left behind."""
-        task = asyncio.ensure_future(self._end(session))
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task  # bounded by END_TIMEOUT_S, then cancellation goes on
-            raise
+        await _see_through(self._end(session))  # bounded by END_TIMEOUT_S
 
     async def _end(self, session: Any) -> None:
         sid = getattr(session, "session_id", "")
@@ -516,16 +562,12 @@ class CopilotRuntime:
 
     async def close(self) -> None:
         """Stop the CLI (bounded, then forced) and remove the home. A cancel
-        arriving meanwhile waits for this to finish, so nothing is left behind."""
-        if self.closed:
-            return
-        self.closed = True
-        task = asyncio.ensure_future(self._close())
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task
-            raise
+        arriving meanwhile waits for this to finish, so nothing is left behind.
+        Every caller, not just the first, returns only once it is done."""
+        if self._closing is None:
+            self.closed = True
+            self._closing = asyncio.ensure_future(self._close())
+        await _see_through(self._closing)
 
     async def _close(self) -> None:
         try:
@@ -577,13 +619,26 @@ async def close_all() -> None:
             await runtime.close()
 
 
+def _remove_made_home(making: asyncio.Future) -> None:
+    if not making.cancelled() and making.exception() is None:
+        making.result().remove()
+
+
 async def _start(
     config: Any, path: str, loop: asyncio.AbstractEventLoop, factory: Callable[..., Any]
 ) -> CopilotRuntime:
     # Absolute: the CLI runs with the home as its working folder and would
     # resolve a relative COPILOT_HOME beneath it, away from the seeded home.
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
-    home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
+    redact_sdk_logs()
+    making = asyncio.ensure_future(asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home"))
+    try:
+        home = await asyncio.shield(making)
+    except asyncio.CancelledError:
+        # The worker may still be waiting for the sweep lock; never wait for it
+        # here, but remove whatever home it makes once it is done.
+        making.add_done_callback(_remove_made_home)
+        raise
     try:
         client = factory(path, runtime_env(path, str(home.path)), str(home.path))
     except BaseException as exc:  # SDK import or client set-up failed: leave no home or lock behind
