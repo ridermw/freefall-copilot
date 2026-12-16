@@ -12,8 +12,15 @@
 <!-- What you ran and on which platform (macOS / Windows / Linux).
      Note anything you could not test. CI runs the same checks. -->
 
+## `make ci` output
+
+<!-- Outside contributors: paste the last lines of a passing `make ci` from your machine.
+     CI doesn't run on your pull request until a maintainer approves it, and a pull request
+     without this section is closed unrun. See "Before you open a pull request" in CONTRIBUTING.md. -->
+
 ## Checklist
 
+- [ ] Outside contributors: I opened or linked an issue first, and pasted a passing `make ci` above.
 - [ ] `make ci` passes on my machine (CI runs the same checks; see CONTRIBUTING.md).
 - [ ] Tests cover the change, offline: fake provider, synthetic frames, no network, no real input.
 - [ ] No new dependency, or it is pinned to an exact version and the reason is in the PR.
