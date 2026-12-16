@@ -98,11 +98,11 @@
   <table>
     <thead><tr><th>Role</th><th>Default</th><th>Screen frames</th><th>Audio</th><th>Accessibility text</th></tr></thead>
     <tbody>
-      <tr><th>Planner</th><td>OpenRouter, Gemini Flash Lite</td><td>Yes</td><td>No (gets the transcript text)</td><td>Yes, with a target app</td></tr>
-      <tr><th>Decision model</th><td>OpenAI Decisions</td><td>Yes, the current frame</td><td>No</td><td>In Live mode, candidate element names for <code>find</code></td></tr>
-      <tr><th>Speech to text</th><td>OpenAI transcription</td><td>No</td><td>Yes, while you talk</td><td>No</td></tr>
+      <tr><th>Planner</th><td>GitHub Copilot plan (this fork; upstream: OpenRouter, Gemini Flash Lite)</td><td>Yes</td><td>No (gets the transcript text)</td><td>Yes, with a target app</td></tr>
+      <tr><th>Decision model</th><td>Offline checks on this Mac (this fork; Copilot or OpenAI Decisions when you choose them)</td><td>Yes, the current frame (only to a decision model you chose)</td><td>No</td><td>In Live mode, candidate element names for <code>find</code></td></tr>
+      <tr><th>Speech to text</th><td>Parakeet v3 on this Mac (this fork; upstream: OpenAI transcription)</td><td>No</td><td>Only to a cloud speech model you chose</td><td>No</td></tr>
       <tr><th>Live model (preview, off by default)</th><td>Gemini Live</td><td>Yes, about one per second while you talk</td><td>Yes, while Live is on</td><td>The name of the element <code>find</code> matched</td></tr>
-      <tr><th>Grounder (Live <code>find</code> fallback)</th><td>Gemini Computer Use</td><td>Yes, when the accessibility list has no match</td><td>No</td><td>No</td></tr>
+      <tr><th>Grounder (Live <code>find</code> fallback)</th><td>GitHub Copilot, Claude Haiku 5.5 (this fork; upstream: Gemini Computer Use)</td><td>Yes, when the accessibility list has no match</td><td>No</td><td>No</td></tr>
       <tr><th>Pointer lane (optional, off by default)</th><td>Your own Dexter server</td><td>Yes, Private mode only (one app)</td><td>No</td><td>No</td></tr>
     </tbody>
   </table>
@@ -114,7 +114,8 @@
   <table>
     <thead><tr><th>Provider</th><th>Gets data when you use it as</th><th>Screen frames</th><th>Audio</th><th>Accessibility text</th></tr></thead>
     <tbody>
-      <tr><th>OpenAI</th><td>Planner, decision model, speech to text (default), Realtime live model</td><td>Yes</td><td>Yes, for speech to text or Realtime</td><td>Yes, as planner</td></tr>
+      <tr><th>GitHub (Copilot plan)</th><td>Planner, grounder, and decision model if you choose it; sent by your own Copilot CLI, with Copilot telemetry off</td><td>Yes</td><td>No</td><td>Yes, as planner</td></tr>
+      <tr><th>OpenAI</th><td>Planner, decision model, speech to text, Realtime live model</td><td>Yes</td><td>Yes, for speech to text or Realtime</td><td>Yes, as planner</td></tr>
       <tr><th>Anthropic</th><td>Planner</td><td>Yes</td><td>No</td><td>Yes</td></tr>
       <tr><th>Google Gemini</th><td>Planner, Gemini Live, Computer Use grounder, speech to text</td><td>Yes</td><td>Yes, for Live or speech to text</td><td>Yes, as planner</td></tr>
       <tr><th>OpenRouter</th><td>Planner (default route), decision model</td><td>Yes</td><td>No</td><td>Yes, as planner</td></tr>

@@ -481,6 +481,14 @@ def test_the_child_environment_has_no_tokens_and_no_downloads(tmp_path):
     assert out["COPILOT_TELEMETRY_DISABLED"] == "true" and out["COPILOT_HOME"] == str(tmp_path / "home")
 
 
+def test_the_child_follows_the_same_proxy_settings_as_freefall(tmp_path):
+    """Freefall's own requests honor the proxy variables (and the macOS proxy,
+    which the CLI reads itself); the Copilot CLI gets the same variables."""
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin", "HTTPS_PROXY": "http://proxy:3128", "NO_PROXY": "intranet"}
+    out = rt.runtime_env("/opt/copilot", str(tmp_path / "home"), env)
+    assert out["HTTPS_PROXY"] == "http://proxy:3128" and out["NO_PROXY"] == "intranet"
+
+
 # ------------------------------------------------------------------ errors (8A)
 @pytest.mark.parametrize(
     "text, kind",
