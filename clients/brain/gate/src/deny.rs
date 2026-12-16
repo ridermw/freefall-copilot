@@ -194,6 +194,26 @@ pub fn normalize_for_deny(text: &str) -> String {
     n.escape.replace_all(&out, "${1}").into_owned()
 }
 
+/// `join_continuations(text)`: text as the shell reads it after a backslash
+/// before a line break. Both are gone and the lines join with nothing between
+/// them (`su\` Return `do` is `sudo`). `normalize_for_deny` keeps a space, so
+/// `rule_check` runs a second deny pass on this text, as Python's `text_rules`
+/// does. Like Python's, a break is any character that types as Return
+/// (`LINE_BREAKS`), not only LF.
+pub fn join_continuations(text: &str) -> String {
+    let joined = text.replace("\\\r\n", "");
+    let mut out = String::with_capacity(joined.len());
+    let mut chars = joined.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| crate::rules::LINE_BREAKS.contains(n)) {
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
