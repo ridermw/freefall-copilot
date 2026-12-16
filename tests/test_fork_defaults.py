@@ -68,7 +68,10 @@ def test_doctor_without_a_copilot_cli(monkeypatch):
     assert "not found" in line and "copilot login" in fix
 
 
-def test_no_model_reachable_suggests_copilot_first():
+def test_no_model_reachable_suggests_copilot_first(monkeypatch):
+    import freefall.cli as cli
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")  # Windows has its own, shorter line
     fixes = doctor_fixes([], set(), set(), Config(provider="openrouter:x/y", decider="local"), (None, None))
     assert any("run copilot login, then --provider copilot:" in f for f in fixes)
 
