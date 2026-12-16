@@ -105,6 +105,10 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK),
     # Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
+    # GitHub tokens (fork: the copilot: provider talks to GitHub): classic and
+    # OAuth ghp_/gho_/ghu_/ghs_/ghr_, and fine-grained github_pat_ tokens.
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), MARK),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
 ]
