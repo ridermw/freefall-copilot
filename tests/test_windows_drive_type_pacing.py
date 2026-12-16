@@ -120,6 +120,22 @@ def test_a_1001_character_line_never_reaches_the_client_and_the_model_splits_it(
     assert not any(over in c for c in brain.confirmed), "the refusal does not echo the whole text"
 
 
+def test_a_screen_change_after_the_refusal_does_not_crash_the_clock_report(monkeypatch):
+    script = [f'type "{"a" * 1_001}"\n', 'done "split next time"\n']
+    result, brain, sent = _run(_session(monkeypatch), script)
+    refused = next(t for t in brain.timings if t.extra.get("type_too_long"))
+    # As if the app-response watcher had seen the screen change after it.
+    refused.app_response_t = refused.dispatched_t + 0.1
+    reports = []
+
+    async def emit(kind, **data):
+        reports.append(data.get("cmd_id"))
+
+    brain.executor.s.emit = emit
+    asyncio.run(brain.report_updates())  # was KeyError('cmd_id')
+    assert None not in reports  # nothing reported for a line the client never got
+
+
 def test_a_1000_character_line_is_sent_whole(monkeypatch):
     line = "a" * 1_000
     result, brain, sent = _run(_session(monkeypatch), [f'type "{line}"\ndone "typed"\n'])

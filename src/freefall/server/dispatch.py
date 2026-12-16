@@ -578,6 +578,8 @@ class SessionBrain(Brain):
     async def report_updates(self):
         """Re-send clocks that gained app response or feedback since."""
         for t in self.timings:
+            if "cmd_id" not in t.extra:
+                continue  # refused before it got a command id (a long Windows Drive type, a mode refusal)
             if t.app_response_t is not None and t.extra.get("reported") != (
                 t.app_response_t,
                 t.feedback_t,
