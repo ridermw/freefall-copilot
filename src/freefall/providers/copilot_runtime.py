@@ -266,7 +266,10 @@ def sweep_homes(root: Path) -> int:
     for home in root.iterdir():
         if not home.is_dir() or home.is_symlink():
             continue
-        fd = _try_lock(home / ".lock")
+        try:
+            fd = _try_lock(home / ".lock")
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # its brain removed it just now (removal does not take the root lock)
         if fd is None:
             continue  # a running brain owns it
         os.close(fd)  # before removing: Windows cannot delete a locked file

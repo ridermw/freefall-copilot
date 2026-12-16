@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -674,6 +675,22 @@ def test_startup_sweeps_homes_of_dead_brains_but_never_a_running_one(tmp_path):
         assert not home.path.exists()
     finally:
         os.close(fd)
+
+
+def test_a_sweep_skips_a_home_removed_while_it_looks(tmp_path, monkeypatch):
+    root = tmp_path / "copilot-home"
+    gone, dead = root / "111111-sdk-a", root / "999999-sdk-b"
+    for home in (gone, dead):
+        home.mkdir(parents=True)
+    try_lock = rt._try_lock
+
+    def racing(path):
+        if path.parent == gone:
+            shutil.rmtree(gone)  # its brain closed between is_dir() and the lock
+        return try_lock(path)
+
+    monkeypatch.setattr(rt, "_try_lock", racing)
+    assert rt.sweep_homes(root) == 1 and not dead.exists() and not gone.exists()
 
 
 def test_the_private_home_gets_the_account_list_only(tmp_path):
