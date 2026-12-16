@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import json
 import os
 import re
@@ -40,7 +41,7 @@ import secrets
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable, Iterator, Sequence
 
 from ..types import ToolSpec
 from .base import ProviderError
@@ -233,6 +234,24 @@ def _try_lock(path: Path) -> int | None:
     return fd
 
 
+@contextlib.contextmanager
+def _root_lock(root: Path) -> Iterator[None]:
+    """A blocking, cross-process lock on root/.sweep.lock (held only briefly)."""
+    fd = os.open(root / ".sweep.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for up to ~10 s
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # releases the lock
+
+
 def sweep_homes(root: Path) -> int:
     """Remove homes whose lock nobody holds (their brain is gone). Returns how many."""
     removed = 0
@@ -263,15 +282,18 @@ class PrivateHome:
         CLI path or event loop, the ACP fallback, a replacement starting while
         the old one stops) never share or replace one."""
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        sweep_homes(root)
-        while True:
-            path = root / f"{os.getpid()}-{tag}-{secrets.token_hex(4)}"
-            try:
-                path.mkdir(mode=0o700)
-                break
-            except FileExistsError:
-                continue
-        fd = _try_lock(path / ".lock")
+        # Sweep, create and lock under one root lock: another brain's sweep
+        # can never see this home between its mkdir and its lock.
+        with _root_lock(root):
+            sweep_homes(root)
+            while True:
+                path = root / f"{os.getpid()}-{tag}-{secrets.token_hex(4)}"
+                try:
+                    path.mkdir(mode=0o700)
+                    break
+                except FileExistsError:
+                    continue
+            fd = _try_lock(path / ".lock")
         home = cls(path, fd)
         seed_home(path, user_home)
         _HOMES.add(home)
@@ -453,8 +475,18 @@ class CopilotRuntime:
 
     async def end_session(self, session: Any) -> None:
         """Disconnect and delete the session record (it holds screenshots).
-        If it cannot be deleted, the runtime is retired and its home (with the
-        record) removed; the next request starts a fresh one."""
+        If it cannot be deleted in END_TIMEOUT_S, the runtime is retired and
+        its home (with the record) removed; the next request starts a fresh
+        one. A cancel arriving meanwhile (the brain stopping the turn) waits
+        for this to finish first, so no record is ever left behind."""
+        task = asyncio.ensure_future(self._end(session))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task  # bounded by END_TIMEOUT_S, then cancellation goes on
+            raise
+
+    async def _end(self, session: Any) -> None:
         sid = getattr(session, "session_id", "")
         try:
             async with asyncio.timeout(END_TIMEOUT_S):
