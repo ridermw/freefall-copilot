@@ -107,18 +107,30 @@ class CopilotProvider:
         self.timing = StreamTiming()
         runtime = await self._runtime()
         system, text = build_prompt(messages)
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+        typed = bool(getattr(self.config, "copilot_tools", False))
+        tools: list[Any] = []
+        if typed:  # Freefall's actions as typed tools; each call comes back as its command line
+            from . import copilot_tools as ct
+
+            async def on_tool(name: str, args: dict) -> str:
+                queue.put_nowait(("line", ct.to_line(name, args)))
+                return "Queued. It goes through Freefall's safety gate; the next screenshot shows the result."
+
+            tools = rt.register_tools(ct.SPECS, on_tool)
+            system = ct.PREAMBLE + system
         try:
-            session = await runtime.new_session(self.model, system, effort=self.effort)
+            session = await runtime.new_session(self.model, system, tools=tools, effort=self.effort)
         except rt.CopilotError as exc:
             if exc.kind == "transport":  # the CLI died: start it again on the next request
                 self._rt = None
                 await runtime.close()
             raise
-        queue: asyncio.Queue[Any] = asyncio.Queue()
         session.on(queue.put_nowait)
         finished = False
         dead = False
         offset = 0
+        held: list[str] = []  # typed mode: chat text, used only if no tool was called
         try:
             try:
                 await session.send(text, attachments=attachments(images))
@@ -133,11 +145,19 @@ class CopilotProvider:
                 # A deadline per read, never around the yield (see chatgpt.py).
                 async with asyncio.timeout_at(deadline):
                     ev = await queue.get()
+                if isinstance(ev, tuple):  # a typed tool call, as its command line
+                    self.timing.mark_token()
+                    yield Delta(ev[1] + "\n", offset)
+                    offset += len(ev[1]) + 1
+                    continue
                 if getattr(ev, "agent_id", None):
                     continue  # never a sub-agent's text
                 kind = _event_type(ev)
                 data = getattr(ev, "data", None)
-                if kind == "assistant.message_delta":
+                if typed and kind in ("assistant.message_delta", "assistant.message"):
+                    if kind == "assistant.message":
+                        held.append(str(getattr(data, "content", "") or ""))
+                elif kind == "assistant.message_delta":
                     delta = str(getattr(data, "delta_content", "") or "")
                     if delta:
                         self.timing.mark_token()
@@ -157,6 +177,11 @@ class CopilotProvider:
                     raise rt.classify(f"{code} {getattr(data, 'message', '')}".strip())
                 elif kind == "session.idle":
                     finished = True
+                    if typed and offset == 0 and "".join(held).strip():
+                        # The model wrote its lines as text after all: the
+                        # parser and the safety gate decide what they are.
+                        self.timing.mark_token()
+                        yield Delta("".join(held).strip() + "\n", 0)
                     break
         except TimeoutError as exc:
             dead = True  # a CLI that went quiet without an error is restarted too

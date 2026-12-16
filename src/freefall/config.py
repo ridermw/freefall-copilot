@@ -257,6 +257,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     copilot_bin: str = ""
     copilot_effort: str = ""  # reasoning effort per planner turn; "" = the model's default
+    # copilot: plans with typed tools (click, type, press, ...) instead of text
+    # lines. Each call becomes the same command line and passes the same gate.
+    copilot_tools: bool = False
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for
