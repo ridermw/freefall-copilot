@@ -403,6 +403,21 @@ async def self_check(session: Any, allowed: Sequence[str]) -> None:
 
 
 # ------------------------------------------------------------------ runtime
+async def _see_through(cleanup: Awaitable[None]) -> None:
+    """Run `cleanup` to the end however many cancels arrive meanwhile, then
+    let the cancel go on."""
+    task = asyncio.ensure_future(cleanup)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled or task.cancelled():
+        raise asyncio.CancelledError
+    task.result()
+
+
 def _default_client_factory(path: str, env: dict[str, str], home: str) -> Any:
     from copilot import CopilotClient, RuntimeConnection
 
@@ -494,12 +509,7 @@ class CopilotRuntime:
         its home (with the record) removed; the next request starts a fresh
         one. A cancel arriving meanwhile (the brain stopping the turn) waits
         for this to finish first, so no record is ever left behind."""
-        task = asyncio.ensure_future(self._end(session))
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task  # bounded by END_TIMEOUT_S, then cancellation goes on
-            raise
+        await _see_through(self._end(session))  # bounded by END_TIMEOUT_S
 
     async def _end(self, session: Any) -> None:
         sid = getattr(session, "session_id", "")
@@ -520,12 +530,7 @@ class CopilotRuntime:
         if self.closed:
             return
         self.closed = True
-        task = asyncio.ensure_future(self._close())
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task
-            raise
+        await _see_through(self._close())
 
     async def _close(self) -> None:
         try:

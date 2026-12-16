@@ -422,8 +422,9 @@ def test_a_cancel_during_cleanup_still_deletes_the_record(tmp_path, made):
 
         c.delete_session = slow_delete
         task = asyncio.ensure_future(runtime.end_session(session))
-        await asyncio.sleep(0)
-        task.cancel()
+        for _ in range(3):  # the brain stopping the turn again and again
+            await asyncio.sleep(0.01)
+            task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert c.deleted == [session.session_id]  # deleted before the cancel went on
@@ -532,8 +533,9 @@ def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, ma
 
         c.stop = slow_stop
         task = asyncio.ensure_future(runtime.close())
-        await asyncio.sleep(0)
-        task.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert c.stopped and not runtime.home.path.exists()
