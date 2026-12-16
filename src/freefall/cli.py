@@ -1581,15 +1581,11 @@ def exit_with_app(stdin=None) -> None:
 
 
 def _host_is_loopback(host: str) -> bool:
-    import ipaddress
+    # Only exact "localhost" among names: a "*.localhost" alias can map to a
+    # LAN address in the hosts file, and serve() binds the name as given.
+    from .config import _is_loopback
 
-    host = host.strip().strip("[]").lower()
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return _is_loopback(host.strip())
 
 
 def cmd_serve(args):

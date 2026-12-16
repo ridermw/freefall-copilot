@@ -3,12 +3,14 @@ import pytest
 from freefall.cli import _host_is_loopback, build_parser
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2"])
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "LocalHost.", "::1", "[::1]", "127.0.0.2"])
 def test_loopback_hosts_are_allowed(host):
     assert _host_is_loopback(host)
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5", "example.com", "::"])
+@pytest.mark.parametrize(
+    "host", ["0.0.0.0", "192.168.1.5", "example.com", "::", "dev.localhost", "localhost.example.com"]
+)
 def test_other_hosts_are_not_loopback(host):
     assert not _host_is_loopback(host)
 
