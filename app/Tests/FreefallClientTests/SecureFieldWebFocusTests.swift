@@ -146,6 +146,19 @@ import FreefallCore
         #expect(SecureFieldMask.focusedField(.app(42), t.ops) == .secure(Self.box))
     }
 
+    @Test func aFocusedFrameIsAskedBeforeThePagesCaret() {
+        let t = page()
+        t.focused[2] = .value(3)
+        t.role[3] = .value("AXWebArea")
+        t.caret[2] = .value(11)  // the page's caret is still in its own text
+        t.role[11] = .value("AXStaticText")
+        t.parent[11] = .value(2)
+        t.focused[3] = .value(10)
+        t.field(10, secure: true)
+        #expect(SecureFieldMask.focusedField(.app(42), t.ops) == .secure(Self.box))
+        #expect(!t.log.contains("caret 2"))
+    }
+
     @Test func aPageThatAnswersButNeverSaysWhereIsReportedWithItsIdentity() {
         for (focus, caret) in [(Read<Int>.absent, Read<Int>.absent), (.value(2), .absent), (.absent, .value(2))] {
             let t = page()

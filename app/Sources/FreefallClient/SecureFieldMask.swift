@@ -316,7 +316,7 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     /// A browser may report the page (AXWebArea) as the focused element. Ask
     /// the page for its focused element (a frame's page is asked in turn), then
-    /// for the element at the caret. A caret element inside a password field
+    /// for the element at the caret (only when it names no frame). A caret element inside a password field
     /// counts as that field. Fails closed: a page with no children (its web
     /// content is not exposed, or not built yet), any read that fails (not
     /// merely absent) and frames nested past four levels are `failed`.
@@ -355,7 +355,9 @@ public final class SecureFieldMask: @unchecked Sendable {
                     if try !isWebArea(f) { return .element(.value(try field(f))) }
                     inner = f
                 }
-                if let c = try get(ax.caret(area)), !ax.same(c, area) {
+                // A focused frame is asked in turn first: the page's caret may
+                // still sit in its own text while a field in the frame has focus.
+                if inner == nil, let c = try get(ax.caret(area)), !ax.same(c, area) {
                     ax.setTimeout(c)
                     if try !isWebArea(c) { return .element(.value(try field(c))) }
                 }
