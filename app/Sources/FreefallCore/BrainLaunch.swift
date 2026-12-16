@@ -55,6 +55,8 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: CopilotPlan.providerName, vendor: "copilot", keyAccount: nil,
+                 defaultModel: "auto", keyHint: "Uses your own GitHub Copilot CLI (copilot login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]

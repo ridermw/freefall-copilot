@@ -37,10 +37,15 @@ public enum ModelChoice {
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
     /// a provider whose key is already saved, then Settings.
     public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
+                             copilot: CopilotPlan.SignIn = .unchecked,
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
         let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
+        if copilot.usable {  // the fork's own plan comes first: no key to paste
+            return Offer(provider: CopilotPlan.providerName, title: "Use my GitHub Copilot plan",
+                         note: why + " The GitHub Copilot CLI is on this Mac, so Freefall can use your Copilot plan with no API key.")
+        }
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")

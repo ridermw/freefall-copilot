@@ -331,6 +331,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// "Use my GitHub Copilot plan": is a trusted Copilot CLI on this Mac (the brain checks the sign-in).
+    @Published var copilotSignIn: CopilotPlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
@@ -388,8 +390,15 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        // freefall-copilot: a first launch plans with the GitHub Copilot plan, saved at once so a
+        // later model edit stays with it. An install from before with a saved model but no saved
+        // provider was on OpenAI (the old default): keep that pair.
+        let storedModel = d.string(forKey: "model")
+        let copilotByDefault = d.string(forKey: "provider") == nil && storedModel == nil
+        let storedProvider = d.string(forKey: "provider") ?? (storedModel != nil ? "OpenAI" : CopilotPlan.providerName)
+        if d.string(forKey: "provider") == nil { d.set(storedProvider, forKey: "provider") }
+        provider = storedProvider
+        model = storedModel ?? BrainLaunch.provider(named: storedProvider).defaultModel
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -405,7 +414,13 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
-        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        // freefall-copilot: a first run keeps the voice on this Mac (download it in onboarding or
+        // Settings > Voice), saved at once so finishing onboarding does not change it on the next
+        // launch. An install onboarded before keeps the voice it had (cloud or a Whisper server).
+        let storedSpeech = d.string(forKey: "speechModel")
+        let speech = LocalSpeechModel.named(storedSpeech ?? (d.bool(forKey: "onboarded") ? nil : LocalSpeechModel.defaultID))?.id ?? ""
+        speechModel = speech
+        if storedSpeech == nil && speech == LocalSpeechModel.defaultID { d.set(speech, forKey: "speechModel") }
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -420,9 +435,10 @@ final class AppState: ObservableObject {
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
-        // Live on, or a new company, asks again.
+        // Live on, or a new company, asks again. freefall-copilot: an old `true` never covers
+        // GitHub when the Copilot default was just applied (it was accepted for OpenAI).
         consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
-                                          legacyAccepted: d.bool(forKey: "disclosureAccepted"),
+                                          legacyAccepted: d.bool(forKey: "disclosureAccepted") && !copilotByDefault,
                                           legacyRecipients: { self.recipients(includeLive: false) })
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
@@ -690,6 +706,7 @@ final class AppState: ObservableObject {
     /// ChatGPT plan restarts through `setUseChatGPTPlan`.
     func chooseModel(_ name: String) {
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
+        if name == CopilotPlan.providerName { setUseCopilotPlan(true); return }  // remembers the provider before
         guard provider != name else { return }
         if name == "Demo" {
             useDemoModel()

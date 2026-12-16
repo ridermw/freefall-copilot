@@ -17,6 +17,12 @@ extension OnboardingView {
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
     ]
 
+    /// freefall-copilot: Configure manually offers a model on this Mac only
+    /// (plus the current choice, if another): keyed providers are hidden, not removed.
+    static func shownManualProviders(selected: String) -> [(value: String, title: String)] {
+        manualProviders.filter { $0.value == "Local" || $0.value == selected }
+    }
+
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
     var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
 
@@ -56,7 +62,7 @@ extension OnboardingView {
 
     @ViewBuilder var agentStep: some View {
         VStack(alignment: .leading, spacing: 16) {
-            signedInSection
+            copilotSection  // freefall-copilot: the GitHub Copilot plan first; other accounts are hidden
             manualSection
             if state.provider == "Demo" {
                 HStack(spacing: 10) {
@@ -69,8 +75,42 @@ extension OnboardingView {
                     .obControl("Just looking? Use the Demo model", hint: "A scripted model with no key and no network, for a first look")
             }
         }
-        // Ask each agent CLI whether it is signed in, once, when this page shows.
-        .onAppear { if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() } }
+        // Look for the Copilot CLI once, when this page shows.
+        .onAppear { if state.copilotSignIn == .unchecked && !isStatic { state.checkCopilotPlan() } }
+    }
+
+    // MARK: GitHub Copilot plan (freefall-copilot)
+
+    @ViewBuilder var copilotSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your GitHub Copilot plan").font(.system(.headline)).foregroundStyle(OB.ink)
+                .obLabel("Your GitHub Copilot plan").accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 18))
+                    .foregroundStyle(OB.ink2).frame(width: 34)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(CopilotPlan.explainer).font(.callout).foregroundStyle(OB.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(state.copilotSignIn.summary).font(.caption).foregroundStyle(OB.ink2)
+                    Text(dataLine(CopilotPlan.providerName)).font(.caption).foregroundStyle(OB.ink2)
+                }
+                Spacer()
+                if state.useCopilotPlan {
+                    OBStatusTag(on: true, onText: "In use")
+                } else {
+                    Button("Use my Copilot plan") { pick(CopilotPlan.providerName) }
+                        .buttonStyle(OBTextButton(accent: true))
+                        .disabled(!state.copilotSignIn.usable)
+                        .obControl("Use my Copilot plan", hint: CopilotPlan.explainer)
+                }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
+            Button("Check again") { state.checkCopilotPlan() }
+                .buttonStyle(OBTextButton(accent: true))
+                .obControl("Check again", hint: "Looks for the GitHub Copilot command line tool again")
+        }
     }
 
     // MARK: Signed in on this Mac
@@ -175,11 +215,11 @@ extension OnboardingView {
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(OBTextButton())
-            .obControl("Configure manually", hint: "An API key, kept in the Keychain, or a model running on this Mac",
+            .obControl("Configure manually", hint: "A model running on this Mac",
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
-                    OBSegments(label: "Provider", options: Self.manualProviders,
+                    OBSegments(label: "Provider", options: Self.shownManualProviders(selected: state.provider),
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
