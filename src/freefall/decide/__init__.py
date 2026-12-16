@@ -10,6 +10,8 @@ Specs:
                                  e.g. jev:openrouter:typesafe/jev-1.14
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
+  copilot[:<model>]              GitHub Copilot plan, structured output
+                                 (fork; default model claude-haiku-5.5)
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ DECIDERS: dict[str, str] = {
     "jev": "jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
+    "copilot": "copilot",
+    "github-copilot": "copilot",
 }
 
 
