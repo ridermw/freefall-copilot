@@ -17,6 +17,8 @@
 #   FREEFALL_INSTALL_DIR   where Freefall.app (macOS) or freefall (Linux) goes
 #   FREEFALL_NO_OPEN=1     do not open the app when done
 #   FREEFALL_RELEASE_URL   fetch release files from here instead (mirrors, tests)
+#   FREEFALL_VERSION       a release tag (for example v0.2.0-copilot.1) instead of
+#                          the latest release; needed while only pre-releases exist
 #   FREEFALL_OS, FREEFALL_ARCH   override uname (tests)
 set -eu
 
@@ -52,6 +54,17 @@ release_base() {
   case "$REPO" in
     *'{{'*) fail "this is the unrendered template of the installer; use the one-liner from the README" ;;
   esac
+  if [ -n "${FREEFALL_VERSION:-}" ]; then
+    case "$FREEFALL_VERSION" in
+      v[0-9]*) ;;
+      *) fail "FREEFALL_VERSION must be a release tag like v0.2.0-copilot.1" ;;
+    esac
+    case "$FREEFALL_VERSION" in
+      *[!A-Za-z0-9.-]*) fail "FREEFALL_VERSION must be a release tag like v0.2.0-copilot.1" ;;
+    esac
+    BASE="https://github.com/$REPO/releases/download/$FREEFALL_VERSION"
+    return
+  fi
   BASE="https://github.com/$REPO/releases/latest/download"
 }
 

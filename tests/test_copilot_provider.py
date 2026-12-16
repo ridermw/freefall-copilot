@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -429,8 +430,9 @@ def test_a_cancel_during_cleanup_still_deletes_the_record(tmp_path, made):
 
         c.delete_session = slow_delete
         task = asyncio.ensure_future(runtime.end_session(session))
-        await asyncio.sleep(0)
-        task.cancel()
+        for _ in range(3):  # the brain stopping the turn again and again
+            await asyncio.sleep(0.01)
+            task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert c.deleted == [session.session_id]  # deleted before the cancel went on
@@ -495,6 +497,77 @@ def test_a_failed_client_setup_leaves_no_home_or_lock(tmp_path, monkeypatch):
     assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
 
 
+def test_a_cancelled_start_up_removes_the_home_it_was_making(tmp_path, made, monkeypatch):
+    import threading
+
+    root = tmp_path / "data" / "copilot-home"
+    release, entered = threading.Event(), threading.Event()
+    create = rt.PrivateHome.create.__func__
+
+    def slow_create(cls, *a, **kw):
+        entered.set()
+        release.wait(5)  # another brain holds the sweep lock
+        return create(cls, *a, **kw)
+
+    monkeypatch.setattr(rt.PrivateHome, "create", classmethod(slow_create))
+
+    async def run():
+        task = asyncio.ensure_future(
+            rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        )
+        await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)  # the cancel never waits for the sweep lock
+        release.set()
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if not [h for h in rt._HOMES if h.path.parent == root]:
+                break
+
+    asyncio.run(run())
+    assert not made.clients
+    assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
+
+
+def test_concurrent_closes_all_wait_for_the_shutdown(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+
+        async def slow_stop():
+            await asyncio.sleep(0.05)
+            c.stopped = True
+
+        c.stop = slow_stop
+        first = asyncio.ensure_future(runtime.close())
+        await asyncio.sleep(0)
+        await runtime.close()  # a second closer (another failed session) returns only once it is done
+        assert c.stopped and not runtime.home.path.exists()
+        await first
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_sdk_log_records_are_redacted_tracebacks_and_all(tmp_path, made, capsys):
+    import logging
+
+    secret = "gho_" + "Ab1" * 12
+
+    async def run():
+        await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        try:
+            raise RuntimeError(f"bad credential {secret}")
+        except RuntimeError:
+            logging.getLogger("copilot.client").warning("start failed %s", secret, exc_info=True)
+        await rt.close_all()
+
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert "start failed" in err and "RuntimeError" in err and secret not in err
+
+
 def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
     async def run():
         runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
@@ -506,8 +579,9 @@ def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, ma
 
         c.stop = slow_stop
         task = asyncio.ensure_future(runtime.close())
-        await asyncio.sleep(0)
-        task.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert c.stopped and not runtime.home.path.exists()
@@ -610,6 +684,22 @@ def test_startup_sweeps_homes_of_dead_brains_but_never_a_running_one(tmp_path):
         os.close(fd)
 
 
+def test_a_sweep_skips_a_home_removed_while_it_looks(tmp_path, monkeypatch):
+    root = tmp_path / "copilot-home"
+    gone, dead = root / "111111-sdk-a", root / "999999-sdk-b"
+    for home in (gone, dead):
+        home.mkdir(parents=True)
+    try_lock = rt._try_lock
+
+    def racing(path):
+        if path.parent == gone:
+            shutil.rmtree(gone)  # its brain closed between is_dir() and the lock
+        return try_lock(path)
+
+    monkeypatch.setattr(rt, "_try_lock", racing)
+    assert rt.sweep_homes(root) == 1 and not dead.exists() and not gone.exists()
+
+
 def test_the_private_home_gets_the_account_list_only(tmp_path):
     user = tmp_path / "user"
     (user / ".copilot").mkdir(parents=True)
@@ -696,6 +786,8 @@ def test_freefall_tools_skip_copilot_permissions_and_report_errors_to_the_model(
         seen.append((name, args))
         if args.get("target") == "boom":
             raise ValueError("no such element")
+        if args.get("target") == "leak":
+            raise RuntimeError("HTTP 401 for token gho_" + "Ab1" * 12)
         return "queued"
 
     spec = ToolSpec(
@@ -712,8 +804,10 @@ def test_freefall_tools_skip_copilot_permissions_and_report_errors_to_the_model(
     boom = asyncio.run(call({"target": "boom"}))
     assert ok.result_type == "success" and ok.text_result_for_llm == "queued"
     assert bad.result_type == "failure" and "JSON object" in bad.text_result_for_llm
+    leak = asyncio.run(call({"target": "leak"}))
     assert boom.result_type == "failure" and "no such element" in boom.text_result_for_llm
-    assert seen == [("click", {"target": "Send"}), ("click", {"target": "boom"})]
+    assert leak.result_type == "failure" and "gho_" not in leak.text_result_for_llm
+    assert seen == [("click", {"target": "Send"}), ("click", {"target": "boom"}), ("click", {"target": "leak"})]
 
 
 # ------------------------------------------------------------------ finding the CLI (5A)
