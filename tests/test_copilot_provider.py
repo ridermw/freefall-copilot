@@ -522,6 +522,44 @@ def test_a_cancelled_start_up_removes_the_home_it_was_making(tmp_path, made, mon
     assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
 
 
+def test_concurrent_closes_all_wait_for_the_shutdown(tmp_path, made):
+    async def run():
+        runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+
+        async def slow_stop():
+            await asyncio.sleep(0.05)
+            c.stopped = True
+
+        c.stop = slow_stop
+        first = asyncio.ensure_future(runtime.close())
+        await asyncio.sleep(0)
+        await runtime.close()  # a second closer (another failed session) returns only once it is done
+        assert c.stopped and not runtime.home.path.exists()
+        await first
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_sdk_log_records_are_redacted_tracebacks_and_all(tmp_path, made, capsys):
+    import logging
+
+    secret = "gho_" + "Ab1" * 12
+
+    async def run():
+        await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        try:
+            raise RuntimeError(f"bad credential {secret}")
+        except RuntimeError:
+            logging.getLogger("copilot.client").warning("start failed %s", secret, exc_info=True)
+        await rt.close_all()
+
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert "start failed" in err and "RuntimeError" in err and secret not in err
+
+
 def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
     async def run():
         runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")

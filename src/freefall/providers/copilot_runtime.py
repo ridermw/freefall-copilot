@@ -35,10 +35,12 @@ import asyncio
 import atexit
 import contextlib
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Sequence
@@ -403,6 +405,31 @@ async def self_check(session: Any, allowed: Sequence[str]) -> None:
 
 
 # ------------------------------------------------------------------ runtime
+class _RedactedStderr(logging.Handler):
+    """The SDK logs start-up and session failures with their tracebacks
+    before Freefall sees them; they reach stderr (and brain.log) only after
+    redaction, the whole formatted record at once."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from ..redact import redact_provider_text
+
+        try:
+            sys.stderr.write(redact_provider_text(self.format(record)) + "\n")
+            sys.stderr.flush()
+        except Exception:  # never handleError(): it would print the record unredacted
+            pass
+
+
+def redact_sdk_logs() -> None:
+    """Route every `copilot.*` log record through _RedactedStderr only."""
+    log = logging.getLogger("copilot")
+    if not any(isinstance(h, _RedactedStderr) for h in log.handlers):
+        handler = _RedactedStderr()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        log.addHandler(handler)
+    log.propagate = False
+
+
 async def _see_through(cleanup: Awaitable[None]) -> None:
     """Run `cleanup` to the end however many cancels arrive meanwhile, then
     let the cancel go on."""
@@ -441,6 +468,7 @@ class CopilotRuntime:
     cli_version: str = ""
     closed: bool = False
     sessions: set[str] = field(default_factory=set)
+    _closing: asyncio.Future | None = field(default=None, repr=False)
 
     async def new_session(
         self,
@@ -526,11 +554,12 @@ class CopilotRuntime:
 
     async def close(self) -> None:
         """Stop the CLI (bounded, then forced) and remove the home. A cancel
-        arriving meanwhile waits for this to finish, so nothing is left behind."""
-        if self.closed:
-            return
-        self.closed = True
-        await _see_through(self._close())
+        arriving meanwhile waits for this to finish, so nothing is left behind.
+        Every caller, not just the first, returns only once it is done."""
+        if self._closing is None:
+            self.closed = True
+            self._closing = asyncio.ensure_future(self._close())
+        await _see_through(self._closing)
 
     async def _close(self) -> None:
         try:
@@ -593,6 +622,7 @@ async def _start(
     # Absolute: the CLI runs with the home as its working folder and would
     # resolve a relative COPILOT_HOME beneath it, away from the seeded home.
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
+    redact_sdk_logs()
     making = asyncio.ensure_future(asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home"))
     try:
         home = await asyncio.shield(making)
