@@ -53,6 +53,26 @@ public enum CopilotPlan {
         return nil
     }
 
+    /// The CLI the brain is told to use, as `load_config` resolves it:
+    /// FREEFALL_COPILOT_BIN, else a top-level `copilot_bin` in the user's
+    /// config file (~/.config/freefall/config.toml). Nil when neither is set.
+    public static func configuredBin(env: [String: String], configText: String?) -> String? {
+        if let v = env["FREEFALL_COPILOT_BIN"], !v.trimmingCharacters(in: .whitespaces).isEmpty { return v }
+        guard let text = configText else { return nil }
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") { return nil }  // top-level keys come before any table
+            guard let eq = t.firstIndex(of: "=") else { continue }
+            let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
+            guard key.replacingOccurrences(of: "-", with: "_") == "copilot_bin" else { continue }
+            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            return value.isEmpty ? nil : value
+        }
+        return nil
+    }
+
     /// Providers the app shows (the fork's Copilot-only surface): the Copilot
     /// plan, a model on this Mac and the Demo. The others still work when
     /// already chosen (or set in the config file), so the current choice is

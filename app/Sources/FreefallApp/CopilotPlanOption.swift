@@ -40,7 +40,10 @@ extension AppState {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
                 .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
-            let found = CopilotPlan.find(path: env["PATH"], home: home, explicit: env["FREEFALL_COPILOT_BIN"],
+            // The same explicit choice the brain honors: the variable, else copilot_bin in the user config.
+            let config = try? String(contentsOfFile: home + "/.config/freefall/config.toml", encoding: .utf8)
+            let found = CopilotPlan.find(path: env["PATH"], home: home,
+                                         explicit: CopilotPlan.configuredBin(env: env, configText: config),
                                          nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) })
             DispatchQueue.main.async { self?.copilotSignIn = found == nil ? .missing : .found }
         }

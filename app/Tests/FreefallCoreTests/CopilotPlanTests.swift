@@ -29,6 +29,17 @@ import Testing
         #expect(CopilotPlan.find(path: nil, home: home, explicit: "copilot", cwd: "/w", isTrusted: { _ in true }) == nil)
     }
 
+    @Test func theExplicitCLIComesFromTheVariableThenTheUserConfig() {
+        let toml = "provider = \"copilot:\"\ncopilot_bin = \"/opt/tools/copilot\"  # mine\n[base_urls]\ncopilot_bin = \"/nope\"\n"
+        #expect(CopilotPlan.configuredBin(env: [:], configText: toml) == "/opt/tools/copilot")
+        #expect(CopilotPlan.configuredBin(env: [:], configText: "copilot-bin = '/a/copilot'") == "/a/copilot")
+        #expect(CopilotPlan.configuredBin(env: ["FREEFALL_COPILOT_BIN": "/env/copilot"], configText: toml) == "/env/copilot")
+        #expect(CopilotPlan.configuredBin(env: [:], configText: "[base_urls]\ncopilot_bin = \"/nope\"") == nil)  // not top level
+        #expect(CopilotPlan.configuredBin(env: [:], configText: nil) == nil)
+        #expect(CopilotPlan.find(path: nil, home: "/h", explicit: CopilotPlan.configuredBin(env: [:], configText: toml),
+                                 cwd: "/w", isTrusted: { $0 == "/opt/tools/copilot" }) == "/opt/tools/copilot")
+    }
+
     @Test func onlyAFoundCLICanBeTurnedOn() {
         #expect(CopilotPlan.SignIn.found.usable && !CopilotPlan.SignIn.missing.usable && !CopilotPlan.SignIn.unchecked.usable)
         #expect(CopilotPlan.SignIn.missing.summary.contains("copilot login"))
