@@ -38,7 +38,7 @@ def _doctor(monkeypatch, capsys, tmp_path, provider: str, handler) -> str:
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     monkeypatch.chdir(tmp_path)
     toml = tmp_path / "freefall.toml"
-    toml.write_text(f'provider = "{provider}"\ndecider = "local"\n')
+    toml.write_text(f'provider = "{provider}"\ndecider = "local"\nstt = "openai:gpt-4o-mini-transcribe"\n')
     real = cli._local_servers
     monkeypatch.setattr(cli, "_local_servers", lambda cfg: real(cfg, transport=httpx.MockTransport(handler)))
     monkeypatch.setattr(cli, "_perm_checks", lambda: ALL_OK)
@@ -46,6 +46,7 @@ def _doctor(monkeypatch, capsys, tmp_path, provider: str, handler) -> str:
     monkeypatch.setattr(cli, "_port_open", lambda host, port: True)
     monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("ok", None))
     monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("not used", None))
+    monkeypatch.setattr(cli, "copilot_plan_check", lambda cfg: ("not used", None))  # no real CLI starts
     monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])  # no real CLI runs
     assert main(["doctor", "--config", str(toml)]) == 0
     return capsys.readouterr().out

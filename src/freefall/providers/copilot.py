@@ -57,7 +57,14 @@ class CopilotProvider:
 
     supports_images = True
     supports_audio_in = False
-    coordinate_space = "pixels"
+
+    @property
+    def coordinate_space(self) -> str:
+        """Copilot serves many vendors' models: Gemini points on a 0-1000 grid,
+        the others in screenshot pixels (auto routing: pixels)."""
+        from ..commands import model_space
+
+        return model_space(self.model)
 
     def __init__(
         self,
@@ -91,6 +98,16 @@ class CopilotProvider:
         """Start the shared runtime now (no session, nothing about the screen
         is sent) so the first request does not wait for it (14A)."""
         await self._runtime()
+
+    async def _read_usage(self, session: Any, timeout_s: float = 2) -> None:
+        """Premium requests this turn cost (one session per turn), for the run log."""
+        try:
+            async with asyncio.timeout(timeout_s):
+                metrics = await session.rpc.usage.get_metrics()
+            cost = getattr(metrics, "total_premium_request_cost", None)
+            self.timing.premium_requests = float(cost) if isinstance(cost, (int, float)) else None
+        except Exception:
+            self.timing.premium_requests = None
 
     async def close(self) -> None:
         """Forget the runtime; the CLI itself stops at rt.close_all() or exit."""
@@ -160,6 +177,7 @@ class CopilotProvider:
                     raise rt.classify(f"{code} {getattr(data, 'message', '')}".strip())
                 elif kind == "session.idle":
                     finished = True
+                    await self._read_usage(session)
                     break
         except TimeoutError as exc:
             dead = True  # a CLI that went quiet without an error is restarted too
@@ -178,6 +196,11 @@ class CopilotProvider:
                         await session.abort()
                 except BaseException:  # never hold up cancellation
                     pass
+                if not dead:  # what the stopped turn cost so far, for the run log
+                    try:
+                        await self._read_usage(session, timeout_s=1)
+                    except BaseException:
+                        pass
             await runtime.end_session(session)
             if dead:
                 # The CLI stopped answering: close it for every consumer, so

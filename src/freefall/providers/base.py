@@ -91,6 +91,7 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    premium_requests: float | None = None  # fork: what a Copilot plan turn cost
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

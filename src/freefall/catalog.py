@@ -1,5 +1,10 @@
-"""Live model catalogs (OpenRouter, Vercel AI Gateway) filtered to models that
-can drive Freefall: they take images and call tools.
+"""Live model catalogs (OpenRouter, Vercel AI Gateway, and in this fork the
+GitHub Copilot plan) filtered to models that can drive Freefall: they take
+images and call tools.
+
+Copilot's list comes from the user's own Copilot CLI (`list_models()` on the
+locked-down runtime, no prompt, no screen), not from a public URL; it is
+cached the same way.
 
 The catalog request is a plain GET of the public model list: no key, no
 cookie, no prompt, no screen. It goes to the same host as the provider
@@ -29,9 +34,10 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+CATALOG_VENDORS = ("openrouter", "vercel", "copilot")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
+COPILOT_LIST_TIMEOUT_S = 20.0  # the SDK's RPCs wait forever by default
 USER_AGENT = "freefall-catalog/1"
 TESTED_FILE = Path(__file__).with_name("tested_models.json")
 MAX_BYTES = 16 * 1024 * 1024  # a model list, not a download
@@ -137,7 +143,54 @@ def tested_ids(vendor: str, path: Path | None = None) -> set[str]:
 def catalog_url(vendor: str, cfg: Config) -> str:
     if vendor not in CATALOG_VENDORS:
         raise CatalogError(f"no public catalog for {vendor!r}; pick one of: {', '.join(CATALOG_VENDORS)}")
+    if vendor == "copilot":
+        return "copilot-cli:list_models"  # asked through the user's own CLI, not over HTTP
     return f"{cfg.base_url(vendor)}/models"
+
+
+def copilot_models(cfg: Config) -> list[Model]:
+    """The models the user's Copilot plan offers, from the locked-down runtime
+    (sign-in and version checks included). Raises CatalogError."""
+    import asyncio
+
+    from .providers import copilot_runtime as rt
+
+    async def run() -> list[Any]:
+        try:
+            runtime = await rt.acquire(cfg)
+            async with asyncio.timeout(COPILOT_LIST_TIMEOUT_S):
+                return list(await runtime.client.list_models())
+        finally:
+            await rt.close_all()
+
+    try:
+        infos = asyncio.run(run())
+    except rt.CopilotError as exc:
+        raise CatalogError(str(exc)) from None
+    except TimeoutError:
+        raise CatalogError(f"the Copilot CLI did not list its models in {COPILOT_LIST_TIMEOUT_S:.0f} s") from None
+    except Exception as exc:
+        raise CatalogError(f"the Copilot CLI did not list its models ({type(exc).__name__})") from None
+    return [m for m in (_copilot(i) for i in infos) if m is not None]
+
+
+def _copilot(info: Any) -> Model | None:
+    mid = getattr(info, "id", None)
+    if not isinstance(mid, str) or not mid or mid == "auto":
+        return None
+    state = str(getattr(getattr(info, "policy", None), "state", "") or "")
+    if state and not state.lower().endswith("enabled"):
+        return None  # turned off for this plan or organization
+    sup = getattr(getattr(info, "capabilities", None), "supports", None)
+    limits = getattr(getattr(info, "capabilities", None), "limits", None)
+    ctx = getattr(limits, "max_prompt_tokens", 0) or getattr(limits, "max_context_window_tokens", 0) or 0
+    return Model(
+        id=mid,
+        name=str(getattr(info, "name", "") or mid),
+        vision=bool(getattr(sup, "vision", False)),
+        tools=bool(getattr(sup, "tool_calls", False)),
+        context=int(ctx) if isinstance(ctx, int) else 0,
+    )
 
 
 def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
@@ -227,6 +280,7 @@ def load(
     now: Callable[[], float] = time.time,
     transport: httpx.BaseTransport | None = None,
     tested_path: Path | None = None,
+    copilot_lister: Callable[[Config], list[Model]] | None = None,
 ) -> Catalog:
     """The catalog for `vendor`: from the cache when under 24 h old (unless
     `refresh`), else from the network, else the stale cache with its date."""
@@ -238,7 +292,10 @@ def load(
         cat = Catalog(vendor, cached[1], cached[0], "cache")
     else:
         try:
-            models = parse(vendor, fetch(url, transport))
+            if vendor == "copilot":
+                models = (copilot_lister or copilot_models)(cfg)
+            else:
+                models = parse(vendor, fetch(url, transport))
         except (CatalogError, httpx.HTTPError) as exc:
             reason = str(exc) if isinstance(exc, CatalogError) else type(exc).__name__
             if not cached:
