@@ -256,6 +256,7 @@ def test_a_stopped_turn_aborts_copilot_and_deletes_the_session(tmp_path, made):
         await gen.aclose()  # Esc twice / a new utterance
         s = made.clients[0].sessions[0]
         assert s.aborted and made.clients[0].deleted == [s.session_id]
+        assert p.timing.premium_requests == 1.0  # a stopped turn still logs what it cost
         await rt.close_all()
 
     asyncio.run(run())
