@@ -121,8 +121,11 @@ the fork touches upstream files:
 | `providers/acp.py`, `tests/test_acp_provider.py` | upstream PR #841, merged early | take upstream's version if #841 merged upstream |
 | `redact.py` | GitHub token shapes | take upstream's if it added them (#261), keep ours otherwise |
 
-Fork-only files (`providers/copilot*.py`, `tests/test_copilot*.py`,
-`scripts/fork_identity.py`, `scripts/sync_upstream.sh`, `TODOS.md`) never
-conflict. `tests/test_copilot_provider.py` also checks the `chatgpt.py`
-helpers the Copilot runtime reuses; if upstream changed them, adapt
-`copilot_runtime.py` in the sync PR.
+Fork-only files (`scripts/fork_identity.py`, `scripts/sync_upstream.sh`,
+`TODOS.md`, and the Copilot provider files `providers/copilot*.py` and
+`tests/test_copilot*.py` as they land) never conflict. Once the Copilot
+runtime has landed, `tests/test_copilot_provider.py` also checks the
+`chatgpt.py` helpers it reuses; if upstream changed them, adapt
+`copilot_runtime.py` in the sync PR. The table above lists the fork's
+touchpoints in upstream files as the Copilot PRs land; until one has, its
+row does not apply.
