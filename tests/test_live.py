@@ -1316,3 +1316,72 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_pixel_click_on_risky_element_triggers_safety_floor(monkeypatch):
+    # Live tool_act resolves @"target" to raw pixel coordinates before calling
+    # Session.live_act -> SessionBrain.raw. Even when the decider scores 0.0,
+    # SafetyGate.floor must still catch risky elements under the click.
+    from freefall.decide.fake import FakeDecider
+    from freefall.server import dispatch
+
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+
+    async def run():
+        cfg = Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture")
+        s = Session(cfg)
+        s.local, s.target_app, s.capture_mode = False, "FixtureApp", "app"
+        s.modes, s.mode = {"dry-run", "background"}, "background"
+        s.capabilities = {"ax.query", "ax.elements"}
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+        elements = [
+            dict(n=1, role="AXButton", label="Search", id="search-button", x=100, y=100, w=80, h=30),
+            dict(n=2, role="AXButton", title="Send", id="send-button", x=400, y=500, w=100, h=40),
+        ]
+        s.ax_query = AsyncMock(return_value=elements)
+        sent = asyncio.Queue()
+
+        async def emit(kind, **data):
+            sent.put_nowait((kind, data))
+
+        s.emit = emit
+        monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"risk": 0}))
+        await s.live_start()
+        try:
+            await s.receive(
+                json.dumps(
+                    dict(
+                        type="ax.elements",
+                        data=dict(table="t1", frame_seq=1, frame=[1280, 831], elements=elements),
+                    )
+                )
+            )
+            async with asyncio.timeout(5):
+                # Non-risky pixel click resolves to Search and runs without asking.
+                search_task = asyncio.create_task(s.live.tool_act(['click @"Search"']))
+                cmd = (await next_of(sent, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == "click 140 115"
+                await s.receive(
+                    json.dumps(
+                        dict(
+                            type="computer.command.results",
+                            data=dict(results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)]),
+                        )
+                    )
+                )
+                assert (await search_task)["ok"]
+
+                # Risky pixel click resolves to Send (click 450 520) and must ask.
+                send_task = asyncio.create_task(s.live.tool_act(['click @"Send"']))
+                ask = await next_of(sent, "confirm.request")
+                assert 'button "Send"' in ask["summary"]
+                await s.receive(
+                    json.dumps(dict(type="confirm.reply", data=dict(confirm_id=ask["confirm_id"], approved=False)))
+                )
+                out = await send_task
+                assert not out["ok"] and "not confirmed" in out["error"]
+                assert all(k != "computer.commands" for k, _ in list(sent._queue))
+        finally:
+            await s.close()
+
+    asyncio.run(run())

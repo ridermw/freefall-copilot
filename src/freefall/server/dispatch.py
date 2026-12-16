@@ -551,6 +551,12 @@ class SessionBrain(Brain):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
         with self.acting():
+            # Keep the current frame's element table and held state visible to
+            # _plan() so pixel actions (Live, MCP, instant) still trigger
+            # SafetyGate.floor(), focus tracking, and Guide point snapping.
+            self.table = table
+            self._client_stale = False
+            self._planned_held = set(self.gate.held)
             try:
                 for i, cmd in enumerate(commands, 1):
                     t = self.clock.now()
