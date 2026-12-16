@@ -34,6 +34,7 @@ VENDORS: dict[str, str] = {
     "codex": "chatgpt",
     "copilot": "copilot",
     "github-copilot": "copilot",
+    "copilot-acp": "copilot_acp",
     "acp": "acp",
     "fake": "fake",
 }
@@ -64,7 +65,7 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
     if mod_name is None:
         raise ValueError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
     # chatgpt: = Codex's default model; copilot: = Copilot's auto model routing
-    if not model and vendor not in ("fake", "chatgpt", "codex", "copilot", "github-copilot"):
+    if not model and vendor not in ("fake", "chatgpt", "codex", "copilot", "github-copilot", "copilot-acp"):
         raise ValueError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:
         module = importlib.import_module(f"{__name__}.{mod_name}")

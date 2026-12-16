@@ -77,6 +77,7 @@ def _key_vendor(spec: str) -> str | None:
         "codex",
         "copilot",
         "github-copilot",
+        "copilot-acp",
         "acp",
         "parakeet",
         "canary",

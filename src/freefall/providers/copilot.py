@@ -16,6 +16,12 @@ LineParser, safety gate and mode (dry-run, background, drive) as every other
 text provider. It has no tools at all: the session self-check refuses to run
 if any tool, skill or MCP server is present.
 
+    If the SDK runtime cannot start (the SDK is missing or broken, the CLI
+    speaks another protocol, or it does not answer), the provider falls back
+    to `copilot-acp:` once, at start-up, never in the middle of a task, and
+    says so (`fallback_reason`, brain.log). `copilot_fallback = "off"` turns
+    that off. Sign-in and lockdown failures never fall back.
+
     stream(): acquire runtime -> new_session(no tools) -> send(text + JPEG blobs)
               assistant.message_delta -> Delta(text, offset)   (yielded at once)
               session.idle -> done   session.error -> CopilotError(kind, hint)
@@ -25,6 +31,7 @@ if any tool, skill or MCP server is present.
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import Any, AsyncIterator, Sequence
 
 from . import copilot_runtime as rt
@@ -45,6 +52,10 @@ def build_prompt(messages: Sequence[Message]) -> tuple[str, str]:
 def attachments(images: Sequence[Frame]) -> list[dict]:
     """Screen frames as inline blobs: never written to disk by Freefall."""
     return [{"type": "blob", "data": f.b64(), "mimeType": f.mime} for f in images]
+
+
+# Start-up failures where the ACP mode of the same CLI may still work.
+FALLBACK_KINDS = {"sdk", "version", "transport"}
 
 
 def _event_type(ev: Any) -> str:
@@ -78,6 +89,9 @@ class CopilotProvider:
         self.turn_timeout_s = turn_timeout_s
         self.timing = StreamTiming()
         self._rt: rt.CopilotRuntime | None = None
+        self._acp: Any = None  # copilot-acp: provider, set once at start-up (4A)
+        self.fallback_reason = ""
+        self._started = False
 
     async def _runtime(self) -> rt.CopilotRuntime:
         """This provider's reference to the shared runtime, held until close():
@@ -87,10 +101,34 @@ class CopilotProvider:
             self._rt = await rt.acquire(self.config, client_factory=self._factory, path=self._path)
         return self._rt
 
+    async def _start(self) -> rt.CopilotRuntime | None:
+        """The runtime, or None when this provider now runs through ACP. Only
+        the first start may fall back; later failures are reported as they are."""
+        if self._acp is not None:
+            return None
+        try:
+            runtime = await self._runtime()
+        except rt.CopilotError as exc:
+            mode = str(getattr(self.config, "copilot_fallback", "acp") or "acp")
+            if self._started or exc.kind not in FALLBACK_KINDS or mode != "acp":
+                raise
+            from .copilot_acp import CopilotAcpProvider
+
+            self.fallback_reason = str(exc)
+            self._acp = CopilotAcpProvider(
+                self.model, config=self.config, path=self._path or rt.find_copilot(self.config)
+            )
+            self.name = f"copilot:{self.model} (via ACP)"
+            print(f"copilot: using the Copilot CLI's ACP mode: {self.fallback_reason}", file=sys.stderr, flush=True)
+            return None
+        self._started = True  # from now on a failure is reported, never rerouted
+        return runtime
+
     async def warm(self) -> None:
         """Start the shared runtime now (no session, nothing about the screen
         is sent) so the first request does not wait for it (14A)."""
-        await self._runtime()
+        if await self._start() is None:
+            await self._acp.warm()
 
     async def close(self) -> None:
         if self._rt is not None:
@@ -106,7 +144,14 @@ class CopilotProvider:
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
-        runtime = await self._runtime()
+        runtime = await self._start()
+        if runtime is None:
+            try:
+                async for delta in self._acp.stream(messages, images=images, tools=tools, max_tokens=max_tokens):
+                    yield delta
+            finally:
+                self.timing = self._acp.timing
+            return
         system, text = build_prompt(messages)
         try:
             session = await runtime.new_session(self.model, system, effort=self.effort)

@@ -154,7 +154,8 @@ def made(tmp_path):
 
 
 def provider(tmp_path, factory, model="gpt-5.6-luna"):
-    cfg = Config(provider=f"copilot:{model}", data_dir=str(tmp_path / "data"))
+    # The SDK path on its own: the ACP fallback is tested in test_copilot_acp.py.
+    cfg = Config(provider=f"copilot:{model}", data_dir=str(tmp_path / "data"), copilot_fallback="off")
     return copilot.CopilotProvider(model, config=cfg, client_factory=factory, cli_path="/opt/copilot")
 
 

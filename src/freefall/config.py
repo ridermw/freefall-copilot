@@ -259,6 +259,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     copilot_bin: str = ""
     copilot_effort: str = ""  # reasoning effort per planner turn; "" = the model's default
+    # When the Copilot SDK cannot start: "acp" = plan through the same CLI's ACP
+    # mode instead (copilot-acp:, said in brain.log and doctor), "off" = report it.
+    copilot_fallback: str = "acp"
     # ACP agents (provider "acp:<name>"): [acp_agents] name = ["/absolute/path",
     # "<its ACP flag>", ...]. An agent the user installed and signed in to
     # plans through the Agent Client Protocol, with its own tools refused.
@@ -510,6 +513,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if str(cfg.copilot_fallback).strip().lower() not in ("acp", "off"):
+        raise ConfigError(
+            f"copilot_fallback must be acp or off, not {cfg.copilot_fallback!r} "
+            "(check FREEFALL_COPILOT_FALLBACK or the config file)"
+        )
+    cfg.copilot_fallback = str(cfg.copilot_fallback).strip().lower()
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(

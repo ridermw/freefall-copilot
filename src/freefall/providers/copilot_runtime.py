@@ -67,7 +67,7 @@ _SEED_KEYS = ("loggedInUsers", "lastLoggedInUser")
 
 
 class CopilotError(ProviderError):
-    """A Copilot failure with a kind: auth | quota | policy | version | transport | rate | install | lockdown."""
+    """A Copilot failure with a kind: auth | quota | policy | version | transport | rate | install | lockdown | sdk."""
 
     def __init__(self, kind: str, message: str, hint: str = ""):
         super().__init__(f"{message} {hint}".strip())
@@ -238,10 +238,12 @@ class PrivateHome:
     fd: int | None = None
 
     @classmethod
-    def create(cls, root: Path, user_home: Path | None = None) -> PrivateHome:
+    def create(cls, root: Path, user_home: Path | None = None, suffix: str = "") -> PrivateHome:
+        """`suffix` keeps two homes of one brain apart (the SDK runtime and
+        the copilot-acp: fallback): <pid> and <pid>-acp."""
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         sweep_homes(root)
-        path = root / str(os.getpid())
+        path = root / f"{os.getpid()}{suffix}"
         if path.exists():
             shutil.rmtree(path, ignore_errors=True)
         path.mkdir(mode=0o700)
@@ -483,7 +485,14 @@ async def _start(
 ) -> CopilotRuntime:
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
     home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
-    client = factory(path, runtime_env(path, str(home.path)), str(home.path))
+    try:
+        client = factory(path, runtime_env(path, str(home.path)), str(home.path))
+    except ImportError as exc:
+        home.remove()
+        raise CopilotError("sdk", f"the GitHub Copilot SDK is not available in this build ({exc.name}).") from exc
+    except BaseException:
+        home.remove()
+        raise
     rt = CopilotRuntime(path=path, home=home, client=client, loop=loop)
     try:
         try:
