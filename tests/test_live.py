@@ -1105,6 +1105,33 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
     asyncio.run(run())
 
 
+def test_a_call_queued_in_the_same_burst_as_an_immediate_refusal_is_dropped():
+    async def run():
+        s, _ = local_session()
+        sent = []
+
+        async def live_act(lines):
+            if lines[0].startswith("type"):  # refused before it reaches the client, without waiting
+                return ["type (1001 characters) (refused: too long for Windows Drive)"]
+            sent.append(lines)
+            return [f"{lines[0]} (ok)"]
+
+        s.live_act = live_act
+        await s.live_start()
+        try:
+            async with asyncio.timeout(3):
+                # One model message with both calls: both are queued before either runs.
+                for cid, line in (("a1", 'type "x"'), ("a2", "press return")):
+                    await s.live._on_event(LiveEvent("tool_call", call_id=cid, name="act", args={"lines": [line]}))
+                await asyncio.gather(*s.live.tasks, return_exceptions=True)
+            assert sent == []
+            assert s.live.backend.results[1] == ("act", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_a_draw_still_finding_its_target_when_an_act_is_denied_is_dropped(monkeypatch):
     from freefall.live.resolve import Found
 
