@@ -65,7 +65,11 @@ class FakeSession:
         async def mcp():
             return SimpleNamespace(servers=client.reported_servers)
 
+        async def metrics():
+            return SimpleNamespace(total_premium_request_cost=client.premium)
+
         self.rpc = SimpleNamespace(
+            usage=SimpleNamespace(get_metrics=metrics),
             tools=SimpleNamespace(get_current_metadata=meta),
             skills=SimpleNamespace(list=skills),
             mcp=SimpleNamespace(list=mcp),
@@ -108,6 +112,7 @@ class FakeClient:
         self.auth = SimpleNamespace(is_authenticated=True, auth_type="user", login="octo")
         self.script = list(REPLY)
         self.send_error = None
+        self.premium = 1.0
         self.reported_tools = None
         self.reported_skills: list = []
         self.reported_servers: list = []
@@ -186,6 +191,7 @@ def test_a_turn_streams_lines_from_a_locked_down_session_and_deletes_it(tmp_path
         assert att == [{"type": "blob", "data": FRAME.b64(), "mimeType": "image/jpeg"}]
         assert s.disconnected and c.deleted == [s.session_id]  # the record holds screenshots
         assert p.timing.input_tokens == 1300 and p.timing.first_token_at is not None
+        assert p.timing.premium_requests == 1.0  # logged with the turn (turn_done)
         assert not c.stopped  # the CLI stays warm between turns
         await rt.close_all()
         assert c.stopped and not Path(c.home).exists()
@@ -479,6 +485,14 @@ def test_the_child_environment_has_no_tokens_and_no_downloads(tmp_path):
     assert not {"GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "OPENAI_API_KEY", "COPILOT_CLI_PATH"} & set(out)
     assert out["COPILOT_SKIP_CLI_DOWNLOAD"] == "1" and out["COPILOT_AUTO_UPDATE"] == "false"
     assert out["COPILOT_TELEMETRY_DISABLED"] == "true" and out["COPILOT_HOME"] == str(tmp_path / "home")
+
+
+def test_the_child_follows_the_same_proxy_settings_as_freefall(tmp_path):
+    """Freefall's own requests honor the proxy variables (and the macOS proxy,
+    which the CLI reads itself); the Copilot CLI gets the same variables."""
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin", "HTTPS_PROXY": "http://proxy:3128", "NO_PROXY": "intranet"}
+    out = rt.runtime_env("/opt/copilot", str(tmp_path / "home"), env)
+    assert out["HTTPS_PROXY"] == "http://proxy:3128" and out["NO_PROXY"] == "intranet"
 
 
 # ------------------------------------------------------------------ errors (8A)
