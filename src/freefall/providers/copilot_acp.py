@@ -52,7 +52,7 @@ class CopilotAcpProvider(acp.AcpProvider):
         self.model = "auto" if model in ("", "default", "auto") else model
         self.config = config
         self._home: rt.PrivateHome | None = None
-        data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+        data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
         problem = None if path else (chatgpt.ownership_issue() or rt.INSTALL_HINT)
         kw.setdefault("transport_factory", self._transport)
         super().__init__(
