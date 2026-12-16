@@ -555,7 +555,9 @@ async def close_all() -> None:
 async def _start(
     config: Any, path: str, loop: asyncio.AbstractEventLoop, factory: Callable[..., Any]
 ) -> CopilotRuntime:
-    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    # Absolute: the CLI runs with the home as its working folder and would
+    # resolve a relative COPILOT_HOME beneath it, away from the seeded home.
+    data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
     home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
     client = factory(path, runtime_env(path, str(home.path)), str(home.path))
     rt = CopilotRuntime(path=path, home=home, client=client, loop=loop)

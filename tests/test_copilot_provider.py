@@ -452,6 +452,19 @@ def test_creating_a_home_waits_for_another_brains_sweep(tmp_path):
     made_homes[0].remove()
 
 
+def test_a_relative_data_dir_still_gives_an_absolute_home(tmp_path, made, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    async def run():
+        rt_ = await rt.acquire(Config(data_dir="saved"), client_factory=made(), path="/opt/copilot")
+        c = made.clients[0]
+        assert Path(c.home).is_absolute() and c.env["COPILOT_HOME"] == c.home
+        assert Path(c.home).parent == tmp_path / "saved" / "copilot-home"
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
 def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
     async def run():
         cfg = Config(data_dir=str(tmp_path / "data"))
