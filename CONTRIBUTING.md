@@ -111,7 +111,9 @@ the fork touches upstream files:
 
 | Upstream file | Fork change | On conflict |
 |---|---|---|
-| README, docs/, install.sh, update.py, CODEOWNERS, SECURITY.md | links point at the fork (`scripts/fork_identity.py`) | take upstream's text, then run `make fork-identity` |
+| README, docs/, install.sh, update.py, CODEOWNERS, SECURITY.md | links point at the fork (`scripts/fork_identity.py`) | take upstream's text for upstream's lines, then run `make fork-identity` |
+| README "About this fork", the fork's provider rows and notes, lines ending `<!-- keep-upstream -->` | fork-only text (disclaimer, credits) | always keep it; `tests/test_fork_identity.py` fails if the disclaimer or credits go |
+| `pyproject.toml`, `scripts/brain-lock*.txt` | the Copilot SDK pins | keep both sides' pins, then `python3 scripts/dmg_brain.py lock` (regenerates both locks) |
 | `providers/__init__.py` `VENDORS` | `copilot`, `github-copilot`, `copilot-acp` | keep both sides' entries |
 | `config.py` | `copilot_bin` (untrusted from ./freefall.toml), `copilot_effort`, `copilot_fallback` | keep both sides |
 | `cli.py` `_key_vendor` no-key set | the Copilot vendors | keep both sides |
