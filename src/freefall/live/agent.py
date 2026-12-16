@@ -611,11 +611,17 @@ class LiveAgent:
         # Refuse an oversized batch before taking the turn or sending a line.
         # Running only its first lines and reporting success would make the
         # model retry the whole batch and repeat the part that already ran.
+        denials = self._denials_when_queued()
         if len(lines) > ACT_LINE_LIMIT:
+            # Counted like a denial, in queue order: calls queued behind it
+            # (a press return after the text) are dropped too.
+            async with self.act_lock:
+                if self.denials != denials:
+                    return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
+                self.denials += 1
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         batch = tuple(lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
-        denials = self._denials_when_queued()
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}

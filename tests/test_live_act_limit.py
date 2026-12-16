@@ -10,7 +10,7 @@ import pytest
 
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
-from freefall.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
+from freefall.live.agent import ACT_LINE_LIMIT, QUEUED_AFTER_DENY, TOOLS, LiveAgent
 from freefall.live.base import LiveEvent
 from freefall.live.fake import FakeLiveBackend
 
@@ -85,6 +85,21 @@ def test_redelivered_oversized_call_never_runs_a_prefix():
         corrected = await agent.tool_act(["press tab"])
         assert corrected["ok"]
         act.assert_awaited_once_with(["press tab"])
+
+    asyncio.run(run())
+
+
+def test_a_call_queued_behind_an_oversized_act_is_dropped():
+    async def run():
+        agent, act, _turns, _resolve = recording_agent()
+        # One model message: the text in too many lines, then the Enter.
+        for cid, lines in (("a1", ['type "x"'] * 13), ("a2", ["press return"])):
+            await agent._on_event(LiveEvent("tool_call", name="act", call_id=cid, args={"lines": lines}))
+        await asyncio.gather(*list(agent.tasks))
+        refused, queued = agent.backend.results
+        assert not refused[1]["ok"] and "at most" in refused[1]["error"]
+        assert queued == ("act", {"ok": False, "done": [], "error": QUEUED_AFTER_DENY})
+        act.assert_not_awaited()
 
     asyncio.run(run())
 
