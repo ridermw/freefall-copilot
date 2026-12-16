@@ -174,7 +174,8 @@ jobs:
   # Python with the coverage floor, Rust end to end, Swift, then a clean Mac
   # the way a user starts: one command, then the doctor. The install runs last
   # because it writes the app's settings, which is also why `make ci` never
-  # runs it on a dev machine.
+  # runs it on a dev machine. `make clean` first drops the test .venv (with its
+  # dev extras) and the app build, so the install starts from nothing.
   macos:
     name: macos
     runs-on: macos-latest
@@ -198,6 +199,8 @@ jobs:
         run: make ci-rust
       - name: swift build and swift test
         run: make ci-swift
+      - name: Back to a clean checkout (no .venv, no app build)
+        run: make clean
       - name: One-command install (brain and Freefall.app, debug build)
         run: scripts/install.sh --debug
       - name: Doctor runs
