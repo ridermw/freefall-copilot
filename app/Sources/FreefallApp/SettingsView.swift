@@ -177,13 +177,15 @@ struct SettingsView: View {
                         state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        // freefall-copilot: Copilot, Local and Demo (the current choice too, if another).
+                        ForEach(CopilotPlan.shown(selected: state.provider), id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
-            ChatGPTPlanRow(state: state)
+            CopilotPlanRow(state: state)
+            if state.useChatGPTPlan { ChatGPTPlanRow(state: state) }  // hidden in this fork unless chosen
         }
     }
 
@@ -208,6 +210,8 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            // freefall-copilot: API keys only for a provider that needs one (the Copilot plan does not).
+            if BrainLaunch.provider(named: state.provider).keyAccount != nil {
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -232,6 +236,7 @@ struct SettingsView: View {
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
                 Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
+            }
             }
         }
     }
