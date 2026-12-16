@@ -22,6 +22,26 @@ py -3.12 -m venv .venv
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
 
+## Before you open a pull request (outside contributors)
+
+This fork is maintained by one person. CI and Copilot review cost real time and
+money, so workflows on pull requests from outside contributors **don't run until
+a maintainer approves them**. A maintainer approves only pull requests that
+show the contributor has already done the work below. Pull requests without it
+are closed without running CI.
+
+1. **Open an issue first** for anything beyond a small fix, and wait for a reply
+   before writing the code.
+2. **Run `make ci` on your own machine** (see the merge gate below) until it
+   passes. Paste its last lines into the "`make ci` output" section of the
+   pull request template.
+3. **Review your own change.** If you have GitHub Copilot, run `/review` in
+   Copilot CLI (or your editor) on your own Copilot plan, not this
+   repository's, and fix what it finds.
+4. **Keep it small:** one change per pull request, with tests (see Rules).
+5. **Fill in every section of the pull request template** and tick the
+   checklist honestly.
+
 ## The merge gate: `make ci`
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
