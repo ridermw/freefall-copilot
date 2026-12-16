@@ -7,6 +7,7 @@ whole hint in at most 40 characters, and the longer reason goes to brain.log.
 """
 
 import asyncio
+import re
 import socket
 
 import httpx
@@ -84,7 +85,8 @@ def test_no_local_whisper_server_fits_and_logs_the_detail(offline, monkeypatch, 
     assert len(err["message"]) <= LIMIT
     # The detail is in brain.log (stderr) and last_error, not in the overlay.
     log = capsys.readouterr().err
-    assert f"No local Whisper server answers at 127.0.0.1:{port} (ConnectError)" in log
+    # Windows times out on a closed loopback port instead of refusing it.
+    assert re.search(rf"No local Whisper server answers at 127\.0\.0\.1:{port} \(Connect(Error|Timeout)\)", log)
     assert f"127.0.0.1:{port}" in last_error and "Settings > Voice" in last_error
 
 
