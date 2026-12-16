@@ -50,14 +50,15 @@ public final class SecureFieldMask: @unchecked Sendable {
         case webPageHidden = "frame held: the web page shows no content to Accessibility"
 
         /// What the overlay says: "a password field" only when one is focused.
+        /// Each fits the overlay (CompanionNotice.limit), so the way to resume is never cut off.
         public var overlayText: String {
             switch self {
             case .noAccess: return "Allow Accessibility to share the screen"
-            case .noBounds: return "Screen paused: a password field is focused"
-            case .focusedUnknown: return "Freefall can't check the focused field for a password. Click into the app to continue."
-            case .webFieldUnknown: return "Freefall can't check this page for password fields. Click into the page to continue."
-            case .webPageTooLarge: return "This page is too large to check for password fields. Click into a field to continue."
-            case .webPageHidden: return "Freefall can't see this page's content, so it can't check it for password fields."
+            case .noBounds: return "Paused: a password field is focused"
+            case .focusedUnknown: return "Can't check field. Click into the app."
+            case .webFieldUnknown: return "Can't check page. Click into the page."
+            case .webPageTooLarge: return "Page too big to check. Click a field."
+            case .webPageHidden: return "Paused: can't see this page's content"
             }
         }
     }

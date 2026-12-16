@@ -433,6 +433,8 @@ import FreefallCore
         #expect(Set(all.map(\.overlayText)).count == all.count)
         for hold in all {
             #expect(hold.overlayText.contains("a password field") == (hold == .noBounds), "\(hold)")
+            // Shown whole: the overlay would cut a longer one, and with it the way to resume.
+            #expect(CompanionNotice.fit(hold.overlayText) == hold.overlayText, "\(hold)")
         }
         #expect(SecureFieldMask.Hold.webFieldUnknown.overlayText.contains("Click into the page"))
     }
