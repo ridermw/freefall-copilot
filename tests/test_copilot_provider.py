@@ -488,6 +488,39 @@ def test_a_failed_client_setup_leaves_no_home_or_lock(tmp_path, monkeypatch):
     assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
 
 
+def test_a_cancelled_start_up_removes_the_home_it_was_making(tmp_path, made, monkeypatch):
+    import threading
+
+    root = tmp_path / "data" / "copilot-home"
+    release, entered = threading.Event(), threading.Event()
+    create = rt.PrivateHome.create.__func__
+
+    def slow_create(cls, *a, **kw):
+        entered.set()
+        release.wait(5)  # another brain holds the sweep lock
+        return create(cls, *a, **kw)
+
+    monkeypatch.setattr(rt.PrivateHome, "create", classmethod(slow_create))
+
+    async def run():
+        task = asyncio.ensure_future(
+            rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")
+        )
+        await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)  # the cancel never waits for the sweep lock
+        release.set()
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if not [h for h in rt._HOMES if h.path.parent == root]:
+                break
+
+    asyncio.run(run())
+    assert not made.clients
+    assert not [p for p in root.iterdir() if p.is_dir()] and not [h for h in rt._HOMES if h.path.parent == root]
+
+
 def test_a_cancelled_close_still_stops_the_cli_and_removes_the_home(tmp_path, made):
     async def run():
         runtime = await rt.acquire(Config(data_dir=str(tmp_path / "data")), client_factory=made(), path="/opt/copilot")

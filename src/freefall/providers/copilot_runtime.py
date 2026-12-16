@@ -577,13 +577,25 @@ async def close_all() -> None:
             await runtime.close()
 
 
+def _remove_made_home(making: asyncio.Future) -> None:
+    if not making.cancelled() and making.exception() is None:
+        making.result().remove()
+
+
 async def _start(
     config: Any, path: str, loop: asyncio.AbstractEventLoop, factory: Callable[..., Any]
 ) -> CopilotRuntime:
     # Absolute: the CLI runs with the home as its working folder and would
     # resolve a relative COPILOT_HOME beneath it, away from the seeded home.
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser().resolve()
-    home = await asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home")
+    making = asyncio.ensure_future(asyncio.to_thread(PrivateHome.create, data_dir / "copilot-home"))
+    try:
+        home = await asyncio.shield(making)
+    except asyncio.CancelledError:
+        # The worker may still be waiting for the sweep lock; never wait for it
+        # here, but remove whatever home it makes once it is done.
+        making.add_done_callback(_remove_made_home)
+        raise
     try:
         client = factory(path, runtime_env(path, str(home.path)), str(home.path))
     except BaseException as exc:  # SDK import or client set-up failed: leave no home or lock behind
