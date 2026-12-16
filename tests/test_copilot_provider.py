@@ -57,7 +57,7 @@ class FakeSession:
         )
 
         async def meta():
-            return SimpleNamespace(tools=tools)
+            return SimpleNamespace() if tools == "missing" else SimpleNamespace(tools=tools)
 
         async def skills():
             return SimpleNamespace(skills=client.reported_skills)
@@ -183,7 +183,7 @@ def test_a_turn_streams_lines_from_a_locked_down_session_and_deletes_it(tmp_path
         assert s.disconnected and c.deleted == [s.session_id]  # the record holds screenshots
         assert p.timing.input_tokens == 1300 and p.timing.first_token_at is not None
         assert not c.stopped  # the CLI stays warm between turns
-        await p.close()
+        await rt.close_all()
         assert c.stopped and not Path(c.home).exists()
 
     asyncio.run(run())
@@ -198,7 +198,7 @@ def test_every_permission_request_is_denied_and_only_freefall_tools_pass_the_hoo
         assert type(decision).__name__ == "PermissionDecisionReject"
         hook = opts["hooks"]["handlers"]["on_pre_tool_use"]
         assert (await hook({"toolName": "bash"}, {}))["permissionDecision"] == "deny"
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -207,7 +207,7 @@ def test_a_whole_reply_without_deltas_still_arrives_once(tmp_path, made):
     async def run():
         p = provider(tmp_path, made(script=[ev("assistant.message", content="done\n"), ev("session.idle")]))
         assert await collect(p) == ["done\n"]
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -217,7 +217,7 @@ def test_sub_agent_text_is_never_planner_output(tmp_path, made):
         script = [ev("assistant.message_delta", agent_id="sub", delta_content="press delete\n"), *REPLY]
         p = provider(tmp_path, made(script=script))
         assert "press delete" not in "".join(await collect(p))
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -230,7 +230,7 @@ def test_a_session_error_is_classified_with_a_hint(tmp_path, made):
             await collect(p)
         assert e.value.kind == "quota" and "premium requests" in str(e.value)
         assert made.clients[0].deleted  # still cleaned up
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -243,7 +243,7 @@ def test_a_stopped_turn_aborts_copilot_and_deletes_the_session(tmp_path, made):
         await gen.aclose()  # Esc twice / a new utterance
         s = made.clients[0].sessions[0]
         assert s.aborted and made.clients[0].deleted == [s.session_id]
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -257,7 +257,7 @@ def test_a_dead_cli_is_restarted_on_the_next_turn(tmp_path, made):
         p._factory = made()
         assert "".join(await collect(p)).startswith("press")
         assert len(made.clients) == 2
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -269,7 +269,11 @@ def test_a_slow_turn_times_out_as_transport(tmp_path, made):
         with pytest.raises(rt.CopilotError, match="longer than"):
             await collect(p)
         assert made.clients[0].sessions[0].aborted
-        await p.close()
+        assert made.clients[0].stopped  # a CLI that went quiet is restarted next time
+        p.turn_timeout_s = 5
+        p._factory = made()
+        assert "press" in "".join(await collect(p))
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -312,6 +316,8 @@ def test_a_cli_outside_the_supported_range_asks_for_an_update(tmp_path, made, ve
         {"reported_tools": [SimpleNamespace(name="bash")]},
         {"reported_skills": [SimpleNamespace(name="release-notes")]},
         {"reported_servers": [SimpleNamespace(name="github")]},
+        {"reported_tools": "missing"},  # an answer without a tools list fails closed
+        {"reported_servers": None},  # a null list too
     ],
 )
 def test_a_session_that_is_not_locked_down_never_gets_the_screen(tmp_path, made, over):
@@ -321,27 +327,63 @@ def test_a_session_that_is_not_locked_down_never_gets_the_screen(tmp_path, made,
             await collect(p)
         s = made.clients[0].sessions[0]
         assert e.value.kind == "lockdown" and not s.sent and made.clients[0].deleted == [s.session_id]
-        await p.close()
+        await rt.close_all()
 
     asyncio.run(run())
 
 
 # ------------------------------------------------------------------ shared runtime (1A, 18A)
-def test_consumers_share_one_runtime_and_the_last_release_stops_it(tmp_path, made):
+def test_consumers_share_one_runtime_until_close_all(tmp_path, made):
     async def run():
         cfg = Config(data_dir=str(tmp_path / "data"))
         factory = made()
         a = await rt.acquire(cfg, client_factory=factory, path="/opt/copilot")
         b = await rt.acquire(cfg, client_factory=factory, path="/opt/copilot")
-        assert a is b and a.refs == 2 and len(made.clients) == 1
+        assert a is b and len(made.clients) == 1
         home = Path(a.home.path)
         assert home.parent == tmp_path / "data" / "copilot-home"
         if os.name != "nt":  # Windows has no POSIX mode bits
             assert oct(home.stat().st_mode & 0o777) == "0o700"
-        await rt.release(a)
-        assert not made.clients[0].stopped and home.exists()
-        await rt.release(b)
+        # Providers made and dropped (warm-up, one per task) hold nothing open.
+        p = copilot.CopilotProvider("auto", config=cfg, client_factory=factory, cli_path="/opt/copilot")
+        await p.warm()
+        await p.close()
+        assert not made.clients[0].stopped and home.exists() and len(made.clients) == 1
+        await rt.close_all()
         assert made.clients[0].stopped and not home.exists()
+        assert (await rt.acquire(cfg, client_factory=factory, path="/opt/copilot")) is not a  # replaced
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_two_runtimes_never_share_or_remove_each_others_home(tmp_path, made):
+    async def run():
+        cfg = Config(data_dir=str(tmp_path / "data"))
+        a = await rt.acquire(cfg, client_factory=made(), path="/opt/copilot")
+        b = await rt.acquire(cfg, client_factory=made(), path="/usr/local/bin/copilot")
+        assert a.home.path != b.home.path and a.home.path.exists() and b.home.path.exists()
+        await a.close()
+        assert not a.home.path.exists() and b.home.path.exists()
+        await rt.close_all()
+
+    asyncio.run(run())
+
+
+def test_a_session_that_cannot_be_deleted_retires_the_runtime(tmp_path, made):
+    async def run():
+        p = provider(tmp_path, made())
+
+        async def no_delete(sid):
+            raise RuntimeError("delete failed")
+
+        await p.warm()
+        c = made.clients[0]
+        c.delete_session = no_delete
+        await collect(p)
+        assert c.stopped and not Path(c.home).exists()  # the record went with the home
+        assert "press" in "".join(await collect(p)) and len(made.clients) == 2  # a fresh runtime
+        await rt.close_all()
 
     asyncio.run(run())
 
@@ -419,6 +461,13 @@ def test_sdk_failures_map_to_a_kind_and_a_hint(text, kind):
     err = rt.classify(RuntimeError(text))
     assert isinstance(err, ProviderError) and err.kind == kind
     assert (err.hint != "") == (text != "something new")
+
+
+def test_a_secret_cut_by_the_length_limit_is_still_redacted(monkeypatch):
+    key = "zz9plural-z-alpha-synthetic-777"  # no known shape: only caught as a configured value
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", key)
+    err = rt.classify(RuntimeError("x" * 190 + key + " connection closed"))
+    assert key[:6] not in str(err)
 
 
 def test_a_token_in_an_sdk_error_never_reaches_the_message():

@@ -3,7 +3,7 @@ Copilot consumer (planner, decider, grounder, Live).
 
     copilot:  copilot decider  grounder  copilot-live:
           \\        |             |        /
-           CopilotRuntime.acquire()  (refcount, one per loop)
+           acquire()  (one shared runtime per event loop and CLI path)
                  |
                  | start: find_copilot() -> trusted path, trimmed env,
                  |        private home data_dir/copilot-home/<pid> (locked)
@@ -15,11 +15,14 @@ Copilot consumer (planner, decider, grounder, Live).
                  sessions -> self-check (17A): exactly those tools, no
                  skills, no MCP servers, or the session is refused
                  |
-           release() -> last one stops the CLI and removes the home
+           close_all() at shutdown (and atexit) -> stops the CLI, removes the home
+           a session that cannot be deleted -> the runtime is retired and its
+                 home removed, so no screenshot outlives the turn
 
-Homes left by a brain that crashed are removed at the next start: every home
-holds a lock file locked for the life of its brain, and the sweep removes any
-home whose lock nobody holds (a reused PID cannot keep a stale home alive).
+Every runtime has its own home, <pid>-<tag>-<random>, locked for its life.
+Homes left by a brain that crashed are removed at the next start: the sweep
+removes any home whose lock nobody holds (a reused PID cannot keep a stale
+home alive, and a live runtime's home is never touched).
 
 Every SDK failure becomes a `CopilotError` with a `kind` and a hint (8A).
 The SDK is imported lazily, so a missing or broken SDK only breaks Copilot.
@@ -32,6 +35,7 @@ import atexit
 import json
 import os
 import re
+import secrets
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,15 +106,19 @@ _HINTS = {
 
 
 def classify(exc: BaseException | str) -> CopilotError:
-    """Map any SDK failure to a CopilotError (redacted by ProviderError)."""
+    """Map any SDK failure to a CopilotError. The message is redacted in full
+    before it is cut, so a cut can never leave part of a secret behind."""
+    from ..redact import redact_provider_text
+
     if isinstance(exc, CopilotError):
         return exc
     code = str(getattr(exc, "error_code", "") or getattr(exc, "code", "") or "")
     text = f"{code} {exc}" if code else str(exc)
+    shown = redact_provider_text(str(exc))[:200] or type(exc).__name__
     for kind, pattern in _KINDS:
         if pattern.search(text):
-            return CopilotError(kind, f"GitHub Copilot: {str(exc)[:200]}", _HINTS[kind])
-    return CopilotError("transport", f"GitHub Copilot: {str(exc)[:200] or type(exc).__name__}", "")
+            return CopilotError(kind, f"GitHub Copilot: {shown}", _HINTS[kind])
+    return CopilotError("transport", f"GitHub Copilot: {shown}", "")
 
 
 # ------------------------------------------------------------------ finding the CLI
@@ -246,13 +254,19 @@ class PrivateHome:
     fd: int | None = None
 
     @classmethod
-    def create(cls, root: Path, user_home: Path | None = None) -> PrivateHome:
+    def create(cls, root: Path, user_home: Path | None = None, tag: str = "sdk") -> PrivateHome:
+        """A new home of its own, <pid>-<tag>-<random>: two runtimes (another
+        CLI path or event loop, the ACP fallback, a replacement starting while
+        the old one stops) never share or replace one."""
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         sweep_homes(root)
-        path = root / str(os.getpid())
-        if path.exists():
-            shutil.rmtree(path, ignore_errors=True)
-        path.mkdir(mode=0o700)
+        while True:
+            path = root / f"{os.getpid()}-{tag}-{secrets.token_hex(4)}"
+            try:
+                path.mkdir(mode=0o700)
+                break
+            except FileExistsError:
+                continue
         fd = _try_lock(path / ".lock")
         home = cls(path, fd)
         seed_home(path, user_home)
@@ -323,11 +337,13 @@ def _deny_all(request: Any, invocation: Any) -> Any:
 
 
 def _names(result: Any, attr: str) -> list[str]:
-    items = getattr(result, attr, None)
-    if items is None and isinstance(result, dict):
-        items = result.get(attr)
+    """Names in result.<attr>. A missing or null list raises: an answer the
+    self-check cannot read must fail closed, never count as empty."""
+    items = result.get(attr) if isinstance(result, dict) else getattr(result, attr, None)
+    if not isinstance(items, (list, tuple)):
+        raise ValueError(f"no {attr} list in the answer")
     out = []
-    for x in items or []:
+    for x in items:
         name = getattr(x, "name", None) or (x.get("name") if isinstance(x, dict) else None)
         out.append(str(name or x))
     return out
@@ -370,7 +386,6 @@ class CopilotRuntime:
     loop: asyncio.AbstractEventLoop
     login: str = ""
     cli_version: str = ""
-    refs: int = 0
     closed: bool = False
     sessions: set[str] = field(default_factory=set)
 
@@ -423,7 +438,9 @@ class CopilotRuntime:
         return session
 
     async def end_session(self, session: Any) -> None:
-        """Disconnect and delete the session record (it holds screenshots)."""
+        """Disconnect and delete the session record (it holds screenshots).
+        If it cannot be deleted, the runtime is retired and its home (with the
+        record) removed; the next request starts a fresh one."""
         sid = getattr(session, "session_id", "")
         try:
             await session.disconnect()
@@ -432,7 +449,7 @@ class CopilotRuntime:
         try:
             await self.client.delete_session(sid)
         except Exception:
-            pass
+            await self.close()
         self.sessions.discard(sid)
 
     async def close(self) -> None:
@@ -459,7 +476,8 @@ async def acquire(
     client_factory: Callable[[str, dict[str, str], str], Any] | None = None,
     path: str | None = None,
 ) -> CopilotRuntime:
-    """The running runtime for this event loop (refcount + 1), started if needed."""
+    """The shared runtime for this event loop and CLI path, started if needed.
+    It lives until close_all() or exit; a closed one is replaced."""
     loop = asyncio.get_running_loop()
     path = path or await asyncio.to_thread(find_copilot, config)
     if not path:
@@ -472,18 +490,18 @@ async def acquire(
         if rt is None or rt.closed or rt.loop is not loop:
             rt = await _start(config, path, loop, client_factory or _default_client_factory)
             _RUNTIMES[key] = rt
-        rt.refs += 1
         return rt
 
 
-async def release(rt: CopilotRuntime) -> None:
-    """Refcount - 1; the last release stops the CLI and removes the home."""
-    rt.refs = max(0, rt.refs - 1)
-    if rt.refs == 0:
-        for key, value in list(_RUNTIMES.items()):
-            if value is rt:
-                del _RUNTIMES[key]
-        await rt.close()
+async def close_all() -> None:
+    """Stop this loop's Copilot runtimes and remove their homes (shutdown,
+    tests). Runtimes of another loop cannot be stopped from here: their homes
+    go at exit, and the CLI ends when this process does."""
+    loop = asyncio.get_running_loop()
+    for key, runtime in list(_RUNTIMES.items()):
+        if runtime.loop is loop:
+            _RUNTIMES.pop(key, None)
+            await runtime.close()
 
 
 async def _start(
