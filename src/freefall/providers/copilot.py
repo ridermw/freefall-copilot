@@ -99,10 +99,10 @@ class CopilotProvider:
         is sent) so the first request does not wait for it (14A)."""
         await self._runtime()
 
-    async def _read_usage(self, session: Any) -> None:
+    async def _read_usage(self, session: Any, timeout_s: float = 2) -> None:
         """Premium requests this turn cost (one session per turn), for the run log."""
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(timeout_s):
                 metrics = await session.rpc.usage.get_metrics()
             cost = getattr(metrics, "total_premium_request_cost", None)
             self.timing.premium_requests = float(cost) if isinstance(cost, (int, float)) else None
@@ -196,6 +196,11 @@ class CopilotProvider:
                         await session.abort()
                 except BaseException:  # never hold up cancellation
                     pass
+                if not dead:  # what the stopped turn cost so far, for the run log
+                    try:
+                        await self._read_usage(session, timeout_s=1)
+                    except BaseException:
+                        pass
             await runtime.end_session(session)
             if dead:
                 # The CLI stopped answering: close it for every consumer, so

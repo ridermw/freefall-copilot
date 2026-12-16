@@ -454,7 +454,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 | Who gets it | What | How often |
 |---|---|---|
-| GitHub, with the GitHub Copilot plan (this fork's default) | Newest frame, task, accessibility text, your notes for the app in use; the grounding crop; the decision question only if you chose the `copilot` decider. Sent by your own Copilot CLI over its connection to GitHub; Copilot telemetry is off for it. Proxy settings (`HTTPS_PROXY` and the like, or macOS's) apply as for Freefall's own requests | Once per planning turn, per grounding lookup, per decision |
+| GitHub, with the GitHub Copilot plan (this fork's default) | Newest frame, task, accessibility text, your notes for the app in use; for each grounding lookup, the current captured frame (the whole screen in whole-screen mode), even when another model plans; the decision question only if you chose the `copilot` decider. Sent by your own Copilot CLI over its connection to GitHub; Copilot telemetry is off for it. Proxy settings (`HTTPS_PROXY` and the like, or macOS's) apply as for Freefall's own requests | Once per planning turn, per grounding lookup, per decision |
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
