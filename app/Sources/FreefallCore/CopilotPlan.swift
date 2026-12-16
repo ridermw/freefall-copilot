@@ -60,17 +60,34 @@ public enum CopilotPlan {
         if let v = env["FREEFALL_COPILOT_BIN"], !v.trimmingCharacters(in: .whitespaces).isEmpty { return v }
         guard let text = configText else { return nil }
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let t = line.trimmingCharacters(in: .whitespaces)
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || t.hasPrefix("#") { continue }
             if t.hasPrefix("[") { return nil }  // top-level keys come before any table
             guard let eq = t.firstIndex(of: "=") else { continue }
             let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
             guard key.replacingOccurrences(of: "-", with: "_") == "copilot_bin" else { continue }
-            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            return value.isEmpty ? nil : value
+            let value = tomlValue(t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces))
+            return value?.isEmpty == false ? value : nil
         }
         return nil
+    }
+
+    /// A TOML string value: `#` inside quotes is part of it, after them a comment.
+    /// Basic ("...") strings take \\ and \" escapes; literal ('...') strings none.
+    static func tomlValue(_ rest: String) -> String? {
+        guard let quote = rest.first, quote == "\"" || quote == "'" else {
+            return rest.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        var out = ""
+        var escaped = false
+        for ch in rest.dropFirst() {
+            if escaped { out.append(ch); escaped = false; continue }
+            if ch == "\\" && quote == "\"" { escaped = true; continue }
+            if ch == quote { return out }
+            out.append(ch)
+        }
+        return nil  // no closing quote: not a value load_config would accept
     }
 
     /// Providers the app shows (the fork's Copilot-only surface): the Copilot

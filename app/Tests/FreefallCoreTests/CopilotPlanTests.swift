@@ -36,6 +36,11 @@ import Testing
         #expect(CopilotPlan.configuredBin(env: ["FREEFALL_COPILOT_BIN": "/env/copilot"], configText: toml) == "/env/copilot")
         #expect(CopilotPlan.configuredBin(env: [:], configText: "[base_urls]\ncopilot_bin = \"/nope\"") == nil)  // not top level
         #expect(CopilotPlan.configuredBin(env: [:], configText: nil) == nil)
+        // `#` inside quotes is part of the path; after them it starts a comment.
+        #expect(CopilotPlan.configuredBin(env: [:], configText: "copilot_bin = \"/u/tools#work/copilot\" # note") == "/u/tools#work/copilot")
+        #expect(CopilotPlan.configuredBin(env: [:], configText: "copilot_bin = '/u/a#b/copilot'") == "/u/a#b/copilot")
+        #expect(CopilotPlan.configuredBin(env: [:], configText: "# copilot_bin = \"/old\"\ncopilot_bin = \"/new\"") == "/new")
+        #expect(CopilotPlan.configuredBin(env: [:], configText: "copilot_bin = \"/unterminated") == nil)
         #expect(CopilotPlan.find(path: nil, home: "/h", explicit: CopilotPlan.configuredBin(env: [:], configText: toml),
                                  cwd: "/w", isTrusted: { $0 == "/opt/tools/copilot" }) == "/opt/tools/copilot")
     }
